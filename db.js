@@ -104,12 +104,16 @@ function initDb() {
 
   const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
   if (!admin) {
-    const passwordHash = bcrypt.hashSync('admin123', 10);
+    const adminPassword = process.env.ELITE_ADMIN_PASSWORD || (process.env.RENDER ? '' : 'admin123');
+    if (!adminPassword || (process.env.RENDER && adminPassword.length < 12)) {
+      throw new Error('Set ELITE_ADMIN_PASSWORD (at least 12 characters) for hosted deployment.');
+    }
+    const passwordHash = bcrypt.hashSync(adminPassword, 10);
     db.prepare(`
       INSERT INTO users (role, username, full_name, password_hash, plain_password_enc)
       VALUES ('admin', 'admin01', 'Administrator', ?, ?)
-    `).run(passwordHash, encryptPlainPassword('admin123'));
-    console.log('[db] Default admin yaratildi: admin01 / admin123');
+    `).run(passwordHash, encryptPlainPassword(adminPassword));
+    console.log('[db] Initial admin created: admin01');
   }
 }
 

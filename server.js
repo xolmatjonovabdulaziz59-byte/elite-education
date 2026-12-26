@@ -29,6 +29,11 @@ const { registerExtendedRoutes } = require('./routes-extended');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const isHosted = Boolean(process.env.RENDER);
+if (isHosted && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) {
+  throw new Error('Set a strong SESSION_SECRET (at least 32 characters) on Render.');
+}
+if (isHosted) app.set('trust proxy', 1);
 
 initDb();
 initExtendedDb();
@@ -42,6 +47,7 @@ app.use(
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
+      secure: isHosted,
       sameSite: 'lax',
       maxAge: 1000 * 60 * 60 * 8,
     },
