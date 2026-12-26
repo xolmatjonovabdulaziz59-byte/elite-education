@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ota-onalar | Elite Education</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body data-role="admin">
+
+    <button type="button" class="menu-toggle" aria-label="Menyuni ochish" aria-expanded="false">
+        <i data-lucide="menu"></i>
+    </button>
+    <div class="sidebar-backdrop"></div>
+
+    <div class="dashboard">
+
+        <aside class="sidebar">
+            <button type="button" class="sidebar-close" aria-label="Menyuni yopish">
+                <i data-lucide="x"></i>
+            </button>
+            <div class="admin-logo">
+                <div class="logo-mark"><i data-lucide="graduation-cap"></i></div>
+                <div>
+                    <h2>ELITE</h2>
+                    <span>EDUCATION</span>
+                </div>
+            </div>
+
+            <div class="admin-profile">
+                <div class="profile-icon">A</div>
+                <div>
+                    <h4 id="sidebarName">Admin</h4>
+                    <p>Admin paneli</p>
+                </div>
+            </div>
+
+            <nav>
+                <a href="/admin"><i data-lucide="layout-dashboard"></i> Boshqaruv paneli</a>
+                <a href="/admin/students"><i data-lucide="graduation-cap"></i> O'quvchilar</a>
+                <a href="/admin/teachers"><i data-lucide="briefcase"></i> O'qituvchilar</a>
+                <a href="/admin/groups"><i data-lucide="users-round"></i> Guruhlar</a>
+                <a href="/admin/schedule"><i data-lucide="calendar-days"></i> Dars jadvali</a>
+                <a href="/admin/results"><i data-lucide="bar-chart-3"></i> Natijalar</a>
+                <a href="/admin/parents" class="active"><i data-lucide="users"></i> Ota-onalar</a>
+                <a href="/admin/payments"><i data-lucide="wallet"></i> To'lovlar</a>
+                <a href="/admin/profile"><i data-lucide="user-round"></i> Profil</a>
+                <a href="/admin/settings"><i data-lucide="settings"></i> Sozlamalar</a>
+            </nav>
+
+            <a href="#" class="logout" id="logoutBtn"><i data-lucide="log-out"></i> Chiqish</a>
+        </aside>
+
+        <main class="main-content" data-page="admin-parents">
+
+            <header class="admin-header">
+                <div>
+                    <h2>Ota-onalar</h2>
+                    <p>Ota-ona hisobi yaratish va farzandiga biriktirish</p>
+                </div>
+
+                <div class="topbar-actions">
+                    <div class="topbar-search">
+                        <i data-lucide="search"></i>
+                        <input id="topbarSearch" type="search" placeholder="Qidirish..." aria-label="Qidirish">
+                    </div>
+
+                    <div class="notifications-wrap">
+                        <button type="button" class="icon-btn" id="notificationBtn" aria-label="Bildirishnomalar" aria-expanded="false">
+                            <i data-lucide="bell"></i>
+                        </button>
+                        <div class="notifications-menu" id="notificationsMenu">
+                            <h4>Bildirishnomalar</h4>
+                            <p>Hozircha yangi bildirishnoma yo'q.</p>
+                        </div>
+                    </div>
+
+                    <div class="topbar-profile">
+                        <div class="profile-icon">A</div>
+                        <div>
+                            <strong id="currentUserLabel">Admin</strong>
+                            <small>Admin</small>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <div id="pageRoot"></div>
+
+        </main>
+
+    </div>
+
+    <script src="/js/lucide.min.js"></script>
+    <script src="/js/premium-ui.js"></script>
+    <script src="/js/app-core.js"></script>
+    <script src="/js/pages.js"></script>
+    <script src="/js/password-toggle.js"></script>
+</body>
+</html>

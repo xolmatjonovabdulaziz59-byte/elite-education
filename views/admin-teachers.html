@@ -1,0 +1,212 @@
+﻿<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>O'qituvchilar | Elite Education</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <button type="button" class="menu-toggle" aria-label="Menyuni ochish" aria-expanded="false">
+        <i data-lucide="menu"></i>
+    </button>
+    <div class="sidebar-backdrop"></div>
+
+    <div class="dashboard">
+
+        <aside class="sidebar">
+            <button type="button" class="sidebar-close" aria-label="Menyuni yopish">
+                <i data-lucide="x"></i>
+            </button>
+            <div class="admin-logo">
+                <div class="logo-mark"><i data-lucide="graduation-cap"></i></div>
+                <div>
+                    <h2>ELITE</h2>
+                    <span>EDUCATION</span>
+                </div>
+            </div>
+
+            <div class="admin-profile">
+                <div class="profile-icon">A</div>
+                <div>
+                    <h4 id="sidebarName">Administrator</h4>
+                    <p>Admin paneli</p>
+                </div>
+            </div>
+
+            <nav>
+                <a href="/admin"><i data-lucide="layout-dashboard"></i> Boshqaruv paneli</a>
+                <a href="/admin/students"><i data-lucide="graduation-cap"></i> O'quvchilar</a>
+                <a href="/admin/teachers" class="active"><i data-lucide="briefcase"></i> O'qituvchilar</a>
+                <a href="/admin/groups"><i data-lucide="users-round"></i> Guruhlar</a>
+                <a href="/admin/schedule"><i data-lucide="calendar-days"></i> Dars jadvali</a>
+                <a href="/admin/results"><i data-lucide="bar-chart-3"></i> Natijalar</a>
+                <a href="/admin/parents"><i data-lucide="users"></i> Ota-onalar</a>
+                <a href="/admin/payments"><i data-lucide="wallet"></i> To'lovlar</a>
+                <a href="/admin/profile"><i data-lucide="user-round"></i> Profil</a>
+                <a href="/admin/settings"><i data-lucide="settings"></i> Sozlamalar</a>
+            </nav>
+
+            <a href="#" class="logout" id="logoutBtn"><i data-lucide="log-out"></i> Chiqish</a>
+        </aside>
+
+        <main class="main-content">
+
+            <header class="admin-header">
+                <div>
+                    <h2>O'qituvchilar</h2>
+                    <p>O'qituvchilar ma'lumotlarini boshqarish</p>
+                </div>
+
+                <div class="topbar-actions">
+                    <div class="topbar-search">
+                        <i data-lucide="search"></i>
+                        <input id="topbarSearch" type="search" placeholder="Qidirish..." aria-label="Qidirish">
+                    </div>
+
+                    <div class="notifications-wrap">
+                        <button type="button" class="icon-btn" id="notificationBtn" aria-label="Bildirishnomalar" aria-expanded="false">
+                            <i data-lucide="bell"></i>
+                        </button>
+                        <div class="notifications-menu" id="notificationsMenu">
+                            <h4>Bildirishnomalar</h4>
+                            <p>Hozircha yangi bildirishnoma yo'q.</p>
+                        </div>
+                    </div>
+
+                    <div class="topbar-profile">
+                        <div class="profile-icon">A</div>
+                        <div>
+                            <strong id="currentUserLabel">Administrator</strong>
+                            <small>Admin</small>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <section class="statistics">
+                <div class="stat-card card-cyan">
+                    <div class="stat-icon"><i data-lucide="briefcase"></i></div>
+                    <p>Jami o'qituvchilar</p>
+                    <h2 id="statTeachers">0</h2>
+                    <span>Bazadagi o'qituvchilar</span>
+                </div>
+
+                <div class="stat-card card-purple">
+                    <div class="stat-icon"><i data-lucide="graduation-cap"></i></div>
+                    <p>Jami o'quvchilar</p>
+                    <h2 id="statStudents">0</h2>
+                    <span>Bazadagi o'quvchilar</span>
+                </div>
+
+                <div class="stat-card card-cyan">
+                    <div class="stat-icon"><i data-lucide="wallet"></i></div>
+                    <p>Jami oylik maosh</p>
+                    <h2 id="statSalary">0</h2>
+                    <span>So'm (hisoblangan)</span>
+                </div>
+
+                <div class="stat-card card-purple">
+                    <div class="stat-icon"><i data-lucide="shield-check"></i></div>
+                    <p>Login holati</p>
+                    <h2 style="font-size:20px;">Faol</h2>
+                    <span>Faqat admin uchun</span>
+                </div>
+            </section>
+
+            <section class="info-card teacher-form">
+                <h3 id="formTitle"><i data-lucide="plus"></i> Yangi o'qituvchi qo'shish</h3>
+
+                <form id="teacherForm" action="#" method="post" novalidate>
+                    <input type="hidden" id="teacherDbId">
+                    <div class="teacher-grid">
+                        <div>
+                            <label for="tch-name">Ism</label>
+                            <input id="tch-name" name="tch-name" type="text" placeholder="O'qituvchi ismi">
+                        </div>
+
+                        <div>
+                            <label for="tch-surname">Familiya</label>
+                            <input id="tch-surname" name="tch-surname" type="text" placeholder="O'qituvchi familiyasi">
+                        </div>
+
+                        <div>
+                            <label for="tch-phone">Telefon raqami</label>
+                            <input id="tch-phone" name="tch-phone" type="tel" placeholder="+998 90 123 45 67">
+                        </div>
+
+                        <div>
+                            <label for="tch-id">O'qituvchi ID (login)</label>
+                            <input id="tch-id" name="tch-id" type="text" placeholder="Masalan: TCH001">
+                        </div>
+
+                        <div>
+                            <label for="tch-pass">Parol</label>
+                            <input id="tch-pass" name="tch-pass" type="password" placeholder="Parol kiriting">
+                        </div>
+
+                        <div>
+                            <label for="tch-salary">Oylik maoshi (so'm)</label>
+                            <input id="tch-salary" name="tch-salary" type="number" placeholder="Masalan: 4000000">
+                        </div>
+
+                        <div>
+                            <label for="tch-students">O'quvchilari soni</label>
+                            <input id="tch-students" name="tch-students" type="number" placeholder="O'quvchilar soni">
+                        </div>
+                    </div>
+
+                    <p id="formError" class="error-message" aria-live="polite"></p>
+
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                        <button type="submit" class="add-student" id="teacherSubmitBtn"><i data-lucide="plus"></i> O'qituvchi qo'shish</button>
+                        <button type="button" class="add-student btn-secondary" id="teacherCancelBtn" style="display:none;"><i data-lucide="x"></i> Bekor qilish</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="info-card teacher-table">
+                <div class="teacher-table-header">
+                    <h3><i data-lucide="list"></i> O'qituvchilar ro'yxati</h3>
+                    <button type="button" class="excel-btn" id="teacherExportBtn"><i data-lucide="download"></i> Excel yuklab olish</button>
+                </div>
+
+                <div class="teacher-search">
+                    <i data-lucide="search"></i>
+                    <input id="teacherSearch" type="search" placeholder="O'qituvchini qidirish..." aria-label="O'qituvchini qidirish">
+                </div>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>№</th>
+                                <th>Ism-familiya</th>
+                                <th>Telefon</th>
+                                <th>ID (login)</th>
+                                <th>Parol</th>
+                                <th>O'quvchilar</th>
+                                <th>Oylik maosh</th>
+                                <th>Holati</th>
+                                <th>Amallar</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="teachersTbody">
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+        </main>
+
+    </div>
+
+    <script src="/js/lucide.min.js"></script>
+    <script src="/js/premium-ui.js"></script>
+    <script src="/js/app-core.js"></script>
+    <script src="/js/admin-teachers.js"></script>
+    <script src="/js/password-toggle.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+const fs = require('fs');
+const path = require('path');
+const copy = path.join(__dirname, '..', 'data', 'backups', '_migration-test.db');
+fs.copyFileSync(path.join(__dirname, '..', 'data', 'backups', 'elite-backup-20261226101245.db'), copy);
+process.env.ELITE_DB_PATH = copy;
+const core = require('../db');
+core.initDb();
+console.log('users:', core.db.prepare('SELECT id, role, username FROM users').all());
+console.log('students:', core.db.prepare('SELECT id, first_name FROM students').all());
+console.log('teachers:', core.db.prepare('SELECT id, first_name FROM teachers').all());
+const sql = core.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql;
+console.log('parent allowed:', sql.includes("'parent'"));

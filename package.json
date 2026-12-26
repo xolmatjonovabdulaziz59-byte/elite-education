@@ -1,0 +1,20 @@
+{
+    "name": "elite",
+    "version": "1.0.0",
+    "description": "Elite Education portal (Express + SQLite)",
+    "main": "server.js",
+    "scripts": {
+        "start": "node server.js",
+        "dev": "node --watch server.js"
+    },
+    "keywords": [],
+    "author": "",
+    "license": "ISC",
+    "type": "commonjs",
+    "dependencies": {
+        "bcryptjs": "^3.0.3",
+        "express": "^5.3.0",
+        "express-session": "^1.19.0",
+        "lucide": "^1.96.0"
+    }
+}

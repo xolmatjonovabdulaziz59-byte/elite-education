@@ -1,0 +1,53 @@
+﻿<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kirish | Elite Education</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <div class="login-container">
+        <div class="login-box">
+
+            <div class="logo">
+                <div class="logo-mark"><i data-lucide="graduation-cap"></i></div>
+                <h1>ELITE</h1>
+                <span>EDUCATION</span>
+            </div>
+
+            <h2>Tizimga kirish</h2>
+            <p class="description">Ta'lim boshqaruv tizimiga xush kelibsiz!</p>
+
+            <form id="loginForm" action="#" method="post" novalidate>
+                <label for="role">Foydalanuvchi turini tanlang</label>
+                <select id="role" name="role">
+                    <option value="admin">Admin</option>
+                    <option value="teacher">O'qituvchi</option>
+                    <option value="student">O'quvchi</option>
+                    <option value="parent">Ota-ona</option>
+                </select>
+
+                <label for="username">ID raqamingiz</label>
+                <input id="username" name="username" type="text" placeholder="ID raqamingizni kiriting" autocomplete="username">
+
+                <label for="password">Parolingiz</label>
+                <input id="password" name="password" type="password" placeholder="Parolingizni kiriting" autocomplete="current-password">
+
+                <p id="loginError" class="error-message" aria-live="polite"></p>
+
+                <button type="submit" id="loginBtn">Tizimga kirish</button>
+            </form>
+
+            <p class="footer">© 2026 Elite Education</p>
+
+        </div>
+    </div>
+
+    <script src="/js/lucide.min.js"></script>
+    <script src="/js/premium-ui.js"></script>
+    <script src="/js/login.js"></script>
+    <script src="/js/password-toggle.js"></script>
+</body>
+</html>

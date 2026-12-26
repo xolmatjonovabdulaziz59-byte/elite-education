@@ -1,0 +1,164 @@
+﻿<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>O'qituvchi paneli | Elite Education</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+    <button type="button" class="menu-toggle" aria-label="Menyuni ochish" aria-expanded="false">
+        <i data-lucide="menu"></i>
+    </button>
+    <div class="sidebar-backdrop"></div>
+
+    <div class="dashboard">
+
+        <aside class="sidebar">
+            <button type="button" class="sidebar-close" aria-label="Menyuni yopish">
+                <i data-lucide="x"></i>
+            </button>
+            <div class="admin-logo">
+                <div class="logo-mark"><i data-lucide="graduation-cap"></i></div>
+                <div>
+                    <h2>ELITE</h2>
+                    <span>EDUCATION</span>
+                </div>
+            </div>
+
+            <div class="admin-profile">
+                <div class="profile-icon">O'</div>
+                <div>
+                    <h4 id="sidebarName">O'qituvchi</h4>
+                    <p>O'qituvchi paneli</p>
+                </div>
+            </div>
+
+            <nav>
+                <a href="/teacher" class="active"><i data-lucide="layout-dashboard"></i> Boshqaruv paneli</a>
+                <a href="/teacher/attendance"><i data-lucide="clipboard-check"></i> Davomat</a>
+                <a href="/teacher/grades"><i data-lucide="star"></i> Baholar</a>
+                <a href="/teacher/schedule"><i data-lucide="calendar-days"></i> Dars jadvali</a>
+                <a href="/teacher/profile"><i data-lucide="user-round"></i> Profil</a>
+                <a href="/teacher/settings"><i data-lucide="settings"></i> Sozlamalar</a>
+            </nav>
+
+            <a href="#" class="logout" id="logoutBtn"><i data-lucide="log-out"></i> Chiqish</a>
+        </aside>
+
+        <main class="main-content">
+
+            <header class="admin-header">
+                <div>
+                    <h2>O'qituvchi paneli</h2>
+                    <p>Shaxsiy ma'lumotlar va biriktirilgan o'quvchilar</p>
+                </div>
+
+                <div class="topbar-actions">
+                    <div class="topbar-search">
+                        <i data-lucide="search"></i>
+                        <input id="topbarSearch" type="search" placeholder="Qidirish..." aria-label="Qidirish">
+                    </div>
+
+                    <div class="notifications-wrap">
+                        <button type="button" class="icon-btn" id="notificationBtn" aria-label="Bildirishnomalar" aria-expanded="false">
+                            <i data-lucide="bell"></i>
+                        </button>
+                        <div class="notifications-menu" id="notificationsMenu">
+                            <h4>Bildirishnomalar</h4>
+                            <p>Hozircha yangi bildirishnoma yo'q.</p>
+                        </div>
+                    </div>
+
+                    <div class="topbar-profile">
+                        <div class="profile-icon">O'</div>
+                        <div>
+                            <strong id="currentUserLabel">O'qituvchi</strong>
+                            <small>O'qituvchi</small>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <section class="statistics">
+                <div class="stat-card card-purple">
+                    <div class="stat-icon"><i data-lucide="briefcase"></i></div>
+                    <p>Ism-familiya</p>
+                    <h2 id="tName" style="font-size:20px;">-</h2>
+                    <span>Shaxsiy profil</span>
+                </div>
+
+                <div class="stat-card card-cyan">
+                    <div class="stat-icon"><i data-lucide="badge-check"></i></div>
+                    <p>O'qituvchi ID</p>
+                    <h2 id="tCode" style="font-size:20px;">-</h2>
+                    <span>Login ID</span>
+                </div>
+
+                <div class="stat-card card-purple">
+                    <div class="stat-icon"><i data-lucide="graduation-cap"></i></div>
+                    <p>O'quvchilar soni</p>
+                    <h2 id="tStudentsCount">0</h2>
+                    <span>Biriktirilgan o'quvchilar</span>
+                </div>
+
+                <div class="stat-card card-cyan">
+                    <div class="stat-icon"><i data-lucide="wallet"></i></div>
+                    <p>Oylik maosh</p>
+                    <h2 id="tSalary">0</h2>
+                    <span>So'm</span>
+                </div>
+            </section>
+
+            <section class="info-card" style="margin-top:25px;">
+                <h3><i data-lucide="user-round"></i> Shaxsiy ma'lumotlar</h3>
+                <div class="student-grid">
+                    <div>
+                        <label>Telefon</label>
+                        <input id="tPhone" type="text" readonly>
+                    </div>
+                    <div>
+                        <label>Holati</label>
+                        <input id="tStatus" type="text" readonly>
+                    </div>
+                </div>
+                <p id="panelError" class="error-message" aria-live="polite"></p>
+            </section>
+
+            <section class="info-card student-table">
+                <div class="student-table-header">
+                    <h3><i data-lucide="users-round"></i> Biriktirilgan o'quvchilar</h3>
+                </div>
+
+                <div class="student-search">
+                    <i data-lucide="search"></i>
+                    <input id="studentSearch" type="search" placeholder="O'quvchini qidirish..." aria-label="O'quvchini qidirish">
+                </div>
+
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>№</th>
+                                <th>Ism-familiya</th>
+                                <th>ID</th>
+                                <th>Guruh</th>
+                                <th>O'qituvchi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="myStudentsTbody"></tbody>
+                    </table>
+                </div>
+            </section>
+
+        </main>
+
+    </div>
+
+    <script src="/js/lucide.min.js"></script>
+    <script src="/js/premium-ui.js"></script>
+    <script src="/js/app-core.js"></script>
+    <script src="/js/teacher-panel.js"></script>
+</body>
+</html>
