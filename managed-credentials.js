@@ -25,6 +25,7 @@ function initManagedCredentials() {
       issued_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  if (db.dialect === 'postgres') db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_issued_login_case ON issued_login_history(lower(username))');
 }
 function chars(n, alphabet=ALPHABET) {
   return Array.from({length:n},()=>alphabet[crypto.randomInt(alphabet.length)]).join('');
@@ -47,7 +48,7 @@ function generate(role) {
   if (!Object.hasOwn(PREFIX, role)) throw new Error('Unsupported role');
   for(let i=0;i<100;i++) {
     const username=PREFIX[role]+chars(6,'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
-    const exists=db.prepare('SELECT 1 FROM users WHERE username=? COLLATE NOCASE UNION ALL SELECT 1 FROM issued_login_history WHERE username=? UNION ALL SELECT 1 FROM teachers WHERE teacher_code=? COLLATE NOCASE UNION ALL SELECT 1 FROM students WHERE student_code=? COLLATE NOCASE').get(username,username,username,username);
+    const exists=db.prepare('SELECT 1 FROM users WHERE username=? COLLATE NOCASE UNION ALL SELECT 1 FROM issued_login_history WHERE username=? COLLATE NOCASE UNION ALL SELECT 1 FROM teachers WHERE teacher_code=? COLLATE NOCASE UNION ALL SELECT 1 FROM students WHERE student_code=? COLLATE NOCASE').get(username,username,username,username);
     if(!exists) return { username,password:newPassword() };
   }
   throw new Error('Could not allocate a unique login');

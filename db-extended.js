@@ -722,7 +722,7 @@ function listPayments(role, userId) {
     sql += ` AND p.student_id IN (${ids.map(() => '?').join(',')})`;
     params.push(...ids);
   }
-  sql += ' GROUP BY p.id ORDER BY p.month DESC, p.id DESC';
+  sql += ' GROUP BY p.id, s.id ORDER BY p.month DESC, p.id DESC';
   const rows = db.prepare(sql).all(...params);
   return rows.map((p) => ({
     ...p,

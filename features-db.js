@@ -63,6 +63,10 @@ function initFeaturesDb() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS upload_contents (
+      upload_id INTEGER PRIMARY KEY REFERENCES uploads(id) ON DELETE CASCADE,
+      content BLOB NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS homework (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       teacher_id INTEGER NOT NULL,
@@ -348,17 +352,15 @@ function saveUploadedFile(file, contextType, contextId, ownerUserId) {
     throw Object.assign(new Error("Faylning haqiqiy formati nomidagi kengaytmaga mos emas yoki fayl buzilgan."), { status: 400 });
   }
   const stored = crypto.randomBytes(18).toString('hex') + ext;
-  fs.writeFileSync(path.join(UPLOAD_DIR, stored), buf, { mode: 0o600 });
-  try {
+  return tx(() => {
     const info = db.prepare(`
       INSERT INTO uploads (owner_user_id, context_type, context_id, original_name, stored_name, mime_type, size)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(ownerUserId, contextType, contextId || 0, original, stored, MIME_BY_EXT[ext], buf.length);
-    return db.prepare('SELECT * FROM uploads WHERE id = ?').get(Number(info.lastInsertRowid));
-  } catch (e) {
-    try { fs.unlinkSync(path.join(UPLOAD_DIR, stored)); } catch (_) {}
-    throw e;
-  }
+    const id = Number(info.lastInsertRowid);
+    db.prepare('INSERT INTO upload_contents (upload_id, content) VALUES (?, ?)').run(id,buf);
+    return db.prepare('SELECT * FROM uploads WHERE id = ?').get(id);
+  });
 }
 
 function canAccessUpload(file, user) {
@@ -392,6 +394,8 @@ function canAccessUpload(file, user) {
 function getUploadForUser(fileId, user) {
   const file = db.prepare('SELECT * FROM uploads WHERE id = ?').get(Number(fileId));
   if (!canAccessUpload(file, user)) return null;
+  const content = db.prepare('SELECT content FROM upload_contents WHERE upload_id = ?').get(file.id);
+  if (content) return {file,buffer:Buffer.from(content.content)};
   const fullPath = path.join(UPLOAD_DIR, path.basename(file.stored_name));
   if (!fs.existsSync(fullPath)) return null;
   return { file, fullPath };

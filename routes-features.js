@@ -90,6 +90,7 @@ function registerFeatureRoutes(app, deps) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', 'attachment; filename*=UTF-8\'\'' + encodeURIComponent(found.file.original_name));
       res.setHeader('Content-Type', found.file.mime_type || 'application/octet-stream');
+      if (found.buffer) return res.send(found.buffer);
       res.sendFile(found.fullPath);
     } catch (err) { handleDbError(res, err, 'Faylni ochishda xatolik.'); }
   });

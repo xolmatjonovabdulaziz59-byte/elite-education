@@ -11,7 +11,16 @@ if (!fs.existsSync(dataDir)) {
 }
 
 const dbPath = process.env.ELITE_DB_PATH || path.join(dataDir, 'elite.db');
-const db = new DatabaseSync(dbPath);
+const pgUrl = process.env.ELITE_DATABASE_URL;
+const pgTestPath = process.env.ELITE_PGLITE_PATH;
+if (process.env.ELITE_REQUIRE_POSTGRES === '1' && !pgUrl) throw Error('ELITE_DATABASE_URL is required; SQLite fallback disabled');
+if (pgTestPath && (process.env.RENDER || process.env.NODE_ENV === 'production' || !path.resolve(pgTestPath).startsWith(path.join(dataDir, 'backups') + path.sep) || !path.basename(pgTestPath).startsWith('_pgtest-'))) {
+  throw new Error('PGlite is allowed only for isolated local tests');
+}
+if (pgUrl && pgTestPath) throw new Error('Choose only one PostgreSQL source');
+const db = pgUrl || pgTestPath
+  ? new (require('./postgres-sync').PostgresSync)({connectionString:pgUrl,testPath:pgTestPath})
+  : new DatabaseSync(dbPath);
 
 function initDb() {
   db.exec(`
@@ -58,6 +67,7 @@ function initDb() {
   `);
 
   // Eski bazada role CHECK ga 'parent' qo'shish va plain_password_enc ni xavfsiz olib tashlash
+  if (db.dialect !== 'postgres') {
   const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   const usersTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
   const needsParentRole = usersTable && usersTable.sql && usersTable.sql.indexOf("'parent'") === -1;
@@ -85,6 +95,8 @@ function initDb() {
     if (userCols.includes('plain_password_enc')) {
       console.log('[db] plain_password_enc ustuni xavfsiz olib tashlandi (password_hash saqlandi).');
     }
+  }
+
   }
 
   // O'quvchilarga yagona teacher_id va noaniq bog'lanish belgisini qo'shish
