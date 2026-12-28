@@ -24,10 +24,12 @@ async function main(){
  ['student','students',{first_name:'Test',last_name:'Student',group_name:'Synthetic Group',teacher_id:4}],
  ['parent','parents',{first_name:'Test',last_name:'Parent',student_ids:[3]}]]){
    for(let i=0;i<(role==='student'?7:3);i++){
-     const r=await req('/api/admin/'+plural,A,'POST',{...fields,password:'Ignored-Password',username:'Ignored-ID',student_code:'Ignored-ID',teacher_code:'Ignored-ID'});
+     const createFields={...fields};if(role==='teacher'){if(i===0)delete createFields.students_count;else if(i===1)createFields.students_count='';else createFields.students_count=15;}
+     const r=await req('/api/admin/'+plural,A,'POST',{...createFields,password:'Ignored-Password',username:'Ignored-ID',student_code:'Ignored-ID',teacher_code:'Ignored-ID'});
      ck(r.status===201,role+' generated account created');
      if(r.status!==201)continue;
      const obj=r.j[role],pass=r.j.password,username=obj.username;
+     if(role==='teacher')ck(obj.students_count===(i===2?15:0),'teacher optional count on create');
      ck(/^(ST|TC|PR)[A-Z2-9]{4}$/.test(username)&&!names.has(username),role+' unique short username');names.add(username);
      ck(/^[A-Za-z2-9]{7}$/.test(pass)&&!passes.has(pass),role+' unique password');passes.add(pass);
      const loginR=await req('/api/login',null,'POST',{role,username,password:pass});ck(loginR.status===200,role+' generated login works');
@@ -38,6 +40,14 @@ async function main(){
      const list=await req('/api/admin/'+plural,A);ck(!JSON.stringify(list.j).includes(pass),role+' list has no plaintext password');
      const edit=await req('/api/admin/'+plural+'/'+obj.id,A,'PUT',{...fields,username:'NEW-ID',student_code:'NEW-ID',teacher_code:'NEW-ID',password:'New-Manual-Pass'});ck(edit.status===200&&edit.j[role].username===username,role+' edit preserves login');
      ck((await req(u,A)).j.password===pass,role+' edits preserve password');
+     if(role==='teacher'&&i===0){
+       const updated=await req('/api/admin/teachers/'+obj.id,A,'PUT',{...fields,students_count:24});ck(updated.status===200&&updated.j.teacher.students_count===24,'teacher count can be added later');
+       const {students_count,...omitted}=fields;
+       const preserved=await req('/api/admin/teachers/'+obj.id,A,'PUT',omitted);ck(preserved.status===200&&preserved.j.teacher.students_count===24,'omitted count preserves previous value');
+       const blank=await req('/api/admin/teachers/'+obj.id,A,'PUT',{...omitted,students_count:''});ck(blank.status===200&&blank.j.teacher.students_count===24,'blank edit preserves previous value');
+       for(const invalid of [-1,1.5,'xyz',true,2147483648])ck((await req('/api/admin/teachers/'+obj.id,A,'PUT',{...fields,students_count:invalid})).status===400,'invalid count rejected');
+       ck((await req('/api/admin/teachers/'+obj.id,A,'PUT',{...fields,students_count:0})).j.teacher.students_count===0,'explicit zero accepted');
+     }
      records.push({role,plural,id:obj.id,username,pass,url:u,session:loginR.cookie});
    }
  }
@@ -85,6 +95,15 @@ async function main(){
    await ev(t,"document.querySelector('.credential-close').click()");
 
 
+   if(role==='teacher'){
+     ck(await ev(t,"document.querySelector('#tch-students').value==='' && !document.querySelector('#tch-students').required"),'teacher UI count optional');
+     await ev(t,"document.querySelector('#tch-name').value='UIOptional';document.querySelector('#tch-surname').value='Teacher';document.querySelector('#tch-phone').value='+998000000009';document.querySelector('#tch-salary').value='0';document.querySelector('#teacherSubmitBtn').click()");
+     await until(()=>ev(t,"!!document.querySelector('.credential-card')"),20000);
+     const list=await req('/api/admin/teachers',A);const createdTeacher=list.j.teachers.find(x=>x.first_name==='UIOptional');ck(createdTeacher&&createdTeacher.students_count===0,'teacher UI saves empty count as zero');
+     await ev(t,"document.querySelector('.credential-close').click();document.querySelector('button[data-action=edit][data-id=\\\""+createdTeacher.id+"\\\"]').click();document.querySelector('#tch-students').value='18';document.querySelector('#teacherSubmitBtn').click()");
+     await until(async()=>{const result=await req('/api/admin/teachers',A);return result.j.teachers.find(x=>x.id===createdTeacher.id)?.students_count===18;});
+     ck(true,'teacher UI edit saves new count');
+   }
    if(role==='student'){
      await ev(t,"document.querySelector('.bulk-select-all').click()");
      await ev(t,"document.querySelector('.bulk-card-print').click()");

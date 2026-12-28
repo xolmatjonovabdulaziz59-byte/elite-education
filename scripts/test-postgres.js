@@ -41,6 +41,11 @@ async function main(){
  const r=await req('/api/admin/students',a);ck(r.status===200&&r.body.students?.length===2,'migrated students and IDs');
  ck((await req('/api/admin/stats',a)).status===200,'dashboard stats');
  const payment=await req('/api/payments',a);ck(payment.status===200,'payments list');
+ const teacherFields={first_name:'PG',last_name:'OptionalTeacher',phone:'+998000000001',salary:0};
+ const teacher=await req('/api/admin/teachers',a,'POST',teacherFields);ck(teacher.status===201&&teacher.body.teacher.students_count===0,'teacher count omitted defaults to zero');
+ const teacherId=teacher.body.teacher.id;
+ const teacherEdit=await req('/api/admin/teachers/'+teacherId,a,'PUT',{...teacherFields,students_count:21});ck(teacherEdit.status===200&&teacherEdit.body.teacher.students_count===21,'teacher count added later');
+ const teacherKeep=await req('/api/admin/teachers/'+teacherId,a,'PUT',teacherFields);ck(teacherKeep.status===200&&teacherKeep.body.teacher.students_count===21,'omitted edit preserves count');
  const created=await req('/api/admin/students',a,'POST',{first_name:'PG',last_name:'Persistence',group_name:'PG_TEST',teacher_id:4});
  ck(created.status===201||created.status===200,'automatically generated student');
  const list=await req('/api/admin/students',a);const student=list.body.students.find(x=>x.first_name==='PG');ck(student&&student.id,'generated ID');

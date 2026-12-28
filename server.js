@@ -409,6 +409,13 @@ app.get('/api/admin/activity', requireRole('admin'), (req, res) => {
 });
 
 // ---------- Admin: teachers ----------
+// Optional on create; an omitted or blank value on edit preserves the stored count.
+function optionalTeacherStudentCount(value, fallback = 0) {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) return fallback;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
+  const count = Number(value);
+  return Number.isInteger(count) && count >= 0 && count <= 2147483647 ? count : null;
+}
 app.get('/api/admin/teachers', requireRole('admin'), (req, res) => {
   try {
     res.json({ teachers: listTeachers().map(publicTeacher) });
@@ -419,23 +426,27 @@ app.get('/api/admin/teachers', requireRole('admin'), (req, res) => {
 
 app.post('/api/admin/teachers', requireRole('admin'), (req, res) => {
   const b = req.body || {};
-  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'salary', 'students_count'], b);
+  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'salary'], b);
   if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to‘ldiring." });
   try {
+    const studentsCount = optionalTeacherStudentCount(b.students_count);
+    if (studentsCount === null) return res.status(400).json({error:"O'quvchilar soni manfiy bo'lmagan butun son bo'lishi kerak."});
     const issued = managedCredentials.generate('teacher');
-    const created = createTeacher({...b, teacher_code:issued.username, password:issued.password, managed:true});
+    const created = createTeacher({...b, students_count:studentsCount, teacher_code:issued.username, password:issued.password, managed:true});
     res.set('Cache-Control','no-store, private').status(201).json({ok:true,teacher:publicTeacher(getTeacherById(created.id)),password:issued.password});
   } catch (err) { handleDbError(res,err,'Hisob yaratishda xatolik.'); }
 });
 
 app.put('/api/admin/teachers/:id', requireRole('admin'), (req,res)=>{
   const b=req.body||{};
-  if(validateRequired(['first_name', 'last_name', 'phone', 'salary', 'students_count'],b))return res.status(400).json({error:'Barcha maydonlarni to‘ldiring.'});
+  if(validateRequired(['first_name', 'last_name', 'phone', 'salary'],b))return res.status(400).json({error:'Barcha maydonlarni to‘ldiring.'});
   try {
     const existing=getTeacherById(Number(req.params.id));
     if(!existing)return res.status(404).json({error:'Hisob topilmadi.'});
+    const studentsCount = optionalTeacherStudentCount(b.students_count, existing.students_count);
+    if (studentsCount === null) return res.status(400).json({error:"O'quvchilar soni manfiy bo'lmagan butun son bo'lishi kerak."});
     const issued=existing.user_id?null:managedCredentials.generate('teacher');
-    const data={...b,teacher_code:issued?issued.username:existing.teacher_code,password:issued?issued.password:undefined,managed:!!issued};
+    const data={...b,students_count:studentsCount,teacher_code:issued?issued.username:existing.teacher_code,password:issued?issued.password:undefined,managed:!!issued};
     const updated=updateTeacher(Number(req.params.id),data);
     res.set('Cache-Control','no-store, private').json({ok:true,teacher:publicTeacher(updated),...(issued?{password:issued.password}:{})});
   }catch(err){handleDbError(res,err,'Hisob yangilashda xatolik.');}

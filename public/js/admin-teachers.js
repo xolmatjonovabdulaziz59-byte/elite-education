@@ -158,7 +158,7 @@
       status: 'Faol'
     };
 
-    if (!payload.first_name || !payload.last_name || !payload.phone || payload.salary === '' || payload.students_count === '') {
+    if (!payload.first_name || !payload.last_name || !payload.phone || payload.salary === '' ) {
       showError("Iltimos, barcha maydonlarni to'ldiring.");
       return;
     }
