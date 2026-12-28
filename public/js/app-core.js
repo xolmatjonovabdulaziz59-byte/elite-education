@@ -11,13 +11,97 @@
       .replace(/'/g, '&#39;');
   }
 
+  // Excel/CSV formula injection protection: quote fields and force formula-like values to text.
+  function csvCell(value) {
+    var text = String(value == null ? '' : value);
+    if (/^[\s\u200b\ufeff]*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+  }
+
   function fmtMoney(value) {
     return Number(value || 0).toLocaleString('uz-UZ');
   }
 
+  // Sana va oylar faqat matn sifatida tekshiriladi: Date.parse/UTC konvertatsiya qilinmaydi,
+  // shuning uchun vaqt zonasi sabab bir kunga siljish yuz bermaydi.
+  var DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  var TASHKENT_OFFSET_MS = 5 * 3600000;
+
+  function isLeapYear(year) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  }
+  function daysInMonth(year, month) {
+    if (month === 2 && isLeapYear(year)) return 29;
+    return DAYS_IN_MONTH[month - 1] || 0;
+  }
+  function isValidDate(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return false;
+    var s = String(value).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)), d = Number(s.slice(8, 10));
+    if (y < 1 || m < 1 || m > 12 || d < 1) return false;
+    return d <= daysInMonth(y, m);
+  }
+  function isValidMonth(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return false;
+    var s = String(value).trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(s)) return false;
+    return Number(s.slice(0, 4)) >= 1;
+  }
+  function dateError(value, label, required) {
+    var shown = value === '' || value === undefined || value === null ? '(bo\'sh)' : String(value);
+    var text = required
+      ? label + ' kiritilishi shart va haqiqiy kalendar sanasi YYYY-MM-DD formatida bo\'lishi kerak (masalan, 2026-02-28).'
+      : label + ' (' + shown + ') noto\'g\'ri: faqat haqiqiy kalendar sanasi YYYY-MM-DD formatida bo\'lishi kerak (masalan, 2026-02-28; 2026-02-31 va 2026-13-01 qabul qilinmaydi).';
+    return new Error(text);
+  }
+  function monthError(value, label) {
+    var shown = value === '' || value === undefined || value === null ? '(bo\'sh)' : String(value);
+    return new Error(label + ' (' + shown + ') noto\'g\'ri: YYYY-MM formatida, 01–12 oralig\'ida bo\'lishi kerak (masalan, 2026-12).');
+  }
+  function today() {
+    // O'zbekiston (UTC+5): UTC sanasidan foydalanilsa 00:00–05:00 orasida bir kunga orqaga siljiydi
+    return new Date(Date.now() + TASHKENT_OFFSET_MS).toISOString().slice(0, 10);
+  }
+  function monthNow() { return today().slice(0, 7); }
+  function checkDate(value, label, required, fallback) {
+    if (value !== undefined && value !== null && typeof value !== 'string' && typeof value !== 'number') {
+      throw dateError(value, label, false);
+    }
+    var s = value === undefined || value === null ? '' : String(value).trim();
+    if (s === '') {
+      if (required) throw dateError(value, label, true);
+      return fallback === undefined ? '' : fallback;
+    }
+    if (!isValidDate(s)) throw dateError(s, label, false);
+    return s;
+  }
+
+  // Server timestamps are stored in UTC. Convert only timestamps, not calendar dates.
+  function fmtTimestamp(value) {
+    if (value == null || value === '') return '-';
+    var s = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return isValidDate(s) ? s : '-';
+    var m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(s);
+    if (!m || !isValidDate(m[1]) || Number(m[2]) > 23 || Number(m[3]) > 59 || Number(m[4] || 0) > 59) return '-';
+    s = s.replace(' ', 'T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+    if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(s)) s += 'Z';
+    var d = new Date(s);
+    if (!Number.isFinite(d.getTime())) return '-';
+    try {
+      var p = {};
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).forEach(function (part) { p[part.type] = part.value; });
+      return p.year + '-' + p.month + '-' + p.day + ' ' + (p.hour === '24' ? '00' : p.hour) + ':' + p.minute;
+    } catch (_) {
+      return new Date(d.getTime() + TASHKENT_OFFSET_MS).toISOString().slice(0, 16).replace('T', ' ');
+    }
+  }
+
   function fmtDate(value) {
-    var parts = String(value || '').slice(0, 10).split('-');
-    if (parts.length !== 3) return '-';
+    var s = String(value || '').slice(0, 10);
+    if (!isValidDate(s)) return '-';
+    var parts = s.split('-');
     return parts[2] + '.' + parts[1] + '.' + parts[0];
   }
 
@@ -83,6 +167,22 @@
     }
   }
 
+  function avatarUrl(version) {
+    return typeof version === 'string' && /^[a-f0-9-]{36}$/.test(version)
+      ? '/api/profile/avatar?v=' + encodeURIComponent(version) : '';
+  }
+
+  function setAvatar(el, name, version) {
+    el.textContent = initials(name);
+    const url = avatarUrl(version);
+    if (!url) return;
+    const img = document.createElement('img');
+    img.alt = 'Profil rasmi';
+    img.src = url;
+    img.onerror = function () { if (img.parentNode === el) img.remove(); };
+    el.appendChild(img);
+  }
+
   async function loadMe() {
     try {
       var me = await api('/api/me');
@@ -99,11 +199,8 @@
       document.querySelectorAll('.topbar-profile small').forEach(function (el) {
         el.textContent = ROLE_LABELS[me.user.role] || '';
       });
-      var avatar = null;
-      try { avatar = localStorage.getItem('elite_avatar_' + me.user.id); } catch (e) {}
       document.querySelectorAll('.profile-icon').forEach(function (el) {
-        if (avatar) el.innerHTML = '<img src="' + avatar + '" alt="Profil rasmi">';
-        else if (!el.querySelector('img')) el.textContent = initials(name);
+        setAvatar(el, name, me.user.avatar_version);
       });
       window.dispatchEvent(new CustomEvent('elite:me', { detail: me.user }));
       return me.user;
@@ -122,6 +219,142 @@
     });
   }
 
+  // Bir martalik parol oynasi: ko'rsatish (ko'z belgisi), nusxalash, yopilganda tozalash
+  function showOneTimePassword(password, title, subtitle) {
+    var value = String(password == null ? '' : password);
+    var old = document.querySelector('.otp-backdrop');
+    if (old) old.remove();
+
+    var backdrop = document.createElement('div');
+    backdrop.className = 'otp-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.innerHTML = ''
+      + '<div class="otp-modal">'
+      +   '<div class="otp-head"><i data-lucide="key-round"></i><h3>' + escapeHtml(title || 'Yangi parol') + '</h3></div>'
+      +   '<p class="otp-note">' + escapeHtml(subtitle || "Bu parol faqat bir marta ko'rsatiladi. Oynani yopgach, uni qayta ko'rib bo'lmaydi.") + '</p>'
+      +   '<label class="otp-label" for="otpValue">Parol</label>'
+      +   '<input id="otpValue" type="password" readonly autocomplete="off" spellcheck="false">'
+      +   '<div class="otp-actions">'
+      +     '<button type="button" class="add-student" id="otpCopyBtn"><i data-lucide="copy"></i> Nusxalash</button>'
+      +     '<button type="button" class="add-student btn-secondary" id="otpCloseBtn"><i data-lucide="check"></i> Tushunarli</button>'
+      +   '</div>'
+      + '</div>';
+    document.body.appendChild(backdrop);
+    var input = document.getElementById('otpValue');
+    input.value = value;
+
+    function close() {
+      input.value = '';
+      input.setAttribute('type', 'password');
+      document.removeEventListener('keydown', onKey);
+      backdrop.remove();
+      icons();
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') close();
+    }
+
+    document.getElementById('otpCloseBtn').addEventListener('click', close);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+    document.addEventListener('keydown', onKey);
+
+    document.getElementById('otpCopyBtn').addEventListener('click', async function () {
+      var ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(value);
+          ok = true;
+        }
+      } catch (e) {}
+      if (!ok) {
+        input.setAttribute('type', 'text');
+        input.select();
+        try { ok = document.execCommand('copy'); } catch (e) {}
+        input.setAttribute('type', 'password');
+      }
+      toast(ok ? 'Parol nusxalandi.' : 'Nusxalash imkoni bo\'lmadi, parolni qo\'lda yozib oling.', !ok);
+    });
+
+    icons();
+    return close;
+  }
+
+  // Yangi parol kiritish oynasi (ko'z belgisi bilan); yopilganda maydon tozalanadi
+  function askNewPassword(subject, onSubmit) {
+    var old = document.querySelector('.otp-backdrop');
+    if (old) old.remove();
+
+    var backdrop = document.createElement('div');
+    backdrop.className = 'otp-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.innerHTML = ''
+      + '<div class="otp-modal">'
+      +   '<div class="otp-head"><i data-lucide="key-round"></i><h3>Parolni yangilash</h3></div>'
+      +   '<p class="otp-note">' + escapeHtml(subject ? subject + ' uchun yangi parol kiriting.' : 'Yangi parol kiriting.') + ' Eski parol va eski sessiyalar bekor qilinadi.</p>'
+      +   '<label class="otp-label" for="otpNewPass">Yangi parol</label>'
+      +   '<input id="otpNewPass" type="password" autocomplete="new-password" placeholder="Kamida 4 belgi">'
+      +   '<p class="otp-error" id="otpError" aria-live="polite"></p>'
+      +   '<div class="otp-actions">'
+      +     '<button type="button" class="add-student btn-secondary" id="otpGenBtn"><i data-lucide="refresh-cw"></i> Tasodifiy</button>'
+      +     '<button type="button" class="add-student btn-secondary" id="otpCancelBtn"><i data-lucide="x"></i> Bekor qilish</button>'
+      +     '<button type="button" class="add-student" id="otpSaveBtn"><i data-lucide="check"></i> Saqlash</button>'
+      +   '</div>'
+      + '</div>';
+    document.body.appendChild(backdrop);
+    var input = document.getElementById('otpNewPass');
+    var errorEl = document.getElementById('otpError');
+
+    function close() {
+      input.value = '';
+      input.setAttribute('type', 'password');
+      document.removeEventListener('keydown', onKey);
+      backdrop.remove();
+      icons();
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') close();
+      if (e.key === 'Enter') submit();
+    }
+    function submit() {
+      var value = input.value;
+      if (value.length < 8 || value.length > 128) {
+        errorEl.textContent = "Parol kamida 8 belgidan iborat bo'lsin.";
+        return;
+      }
+      errorEl.textContent = '';
+      var btn = document.getElementById('otpSaveBtn');
+      btn.disabled = true;
+      Promise.resolve(onSubmit(value)).then(function () {
+        close();
+      }).catch(function (err) {
+        errorEl.textContent = err && err.message ? err.message : 'Parolni yangilashda xatolik.';
+      }).finally(function () {
+        btn.disabled = false;
+      });
+    }
+
+    document.getElementById('otpSaveBtn').addEventListener('click', submit);
+    document.getElementById('otpCancelBtn').addEventListener('click', close);
+    document.getElementById('otpGenBtn').addEventListener('click', function () {
+      var alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      var arr = new Uint32Array(8);
+      if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(arr);
+      else for (var j = 0; j < arr.length; j++) arr[j] = Math.floor(Math.random() * alphabet.length);
+      var generated = '';
+      for (var i = 0; i < arr.length; i++) generated += alphabet[arr[i] % alphabet.length];
+      input.value = generated;
+      errorEl.textContent = '';
+      icons();
+    });
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) close(); });
+    document.addEventListener('keydown', onKey);
+    icons();
+    input.focus();
+    return close;
+  }
+
   function init() {
     try { applyTheme(localStorage.getItem('elite_theme') || 'dark'); } catch (e) { applyTheme('dark'); }
     initLogout();
@@ -134,7 +367,18 @@
     api: api,
     escapeHtml: escapeHtml,
     fmtMoney: fmtMoney,
+    csvCell: csvCell,
     fmtDate: fmtDate,
+    fmtTimestamp: fmtTimestamp,
+    today: today,
+    monthNow: monthNow,
+    avatarUrl: avatarUrl,
+    setAvatar: setAvatar,
+    isValidDate: isValidDate,
+    isValidMonth: isValidMonth,
+    dateError: dateError,
+    monthError: monthError,
+    checkDate: checkDate,
     initials: initials,
     icons: icons,
     icon: icon,
@@ -142,6 +386,8 @@
     applyTheme: applyTheme,
     loadSettings: loadSettings,
     loadMe: loadMe,
+    showOneTimePassword: showOneTimePassword,
+    askNewPassword: askNewPassword,
     me: null,
   };
 

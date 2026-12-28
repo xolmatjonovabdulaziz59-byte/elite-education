@@ -8,8 +8,8 @@ const {
   updateUserPassword,
   updateUserName,
   deleteUser,
-  decryptPlainPassword,
 } = require('./db');
+const { checkDate, checkMonth } = require('./date-utils');
 
 const DAYS_UZ = ["Yakshanba", "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba"];
 const ATTENDANCE_UZ = { keldi: 'keldi', kelmadi: 'kelmadi', kechikdi: 'kechikdi' };
@@ -109,6 +109,14 @@ function initExtendedDb() {
       FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS payment_idempotency (
+      key TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      payment_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (payment_id) REFERENCES payments(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       user_id INTEGER PRIMARY KEY,
       theme TEXT NOT NULL DEFAULT 'dark',
@@ -130,10 +138,9 @@ function initExtendedDb() {
       WHERE s.group_name IS NOT NULL AND s.group_name != ''
     `).run();
     db.prepare(`UPDATE groups SET teacher_id = (
-      SELECT t.id FROM teachers t
-      JOIN students s ON s.teacher_name = (t.first_name || ' ' || t.last_name)
+      SELECT s.teacher_id FROM students s
       JOIN group_students gs ON gs.student_id = s.id
-      WHERE gs.group_id = groups.id
+      WHERE gs.group_id = groups.id AND s.teacher_id IS NOT NULL AND s.teacher_review = 0
       LIMIT 1
     ) WHERE teacher_id IS NULL`).run();
   });
@@ -156,8 +163,7 @@ function studentRowByUserId(userId) {
 function getTeacherStudentIds(userId) {
   const teacher = teacherRowByUserId(userId);
   if (!teacher) return [];
-  const fullName = `${teacher.first_name} ${teacher.last_name}`.trim();
-  const rows = db.prepare('SELECT id FROM students WHERE teacher_name = ?').all(fullName);
+  const rows = db.prepare('SELECT id FROM students WHERE teacher_id = ? AND teacher_review = 0').all(teacher.id);
   return rows.map((r) => Number(r.id));
 }
 
@@ -246,6 +252,7 @@ function listAttendance(options) {
 }
 
 function upsertAttendance(data) {
+  const date = checkDate(data.date, 'Sana', true);
   const teacher = teacherRowByUserId(data.teacherUserId);
   if (!teacher) throw new Error("O'qituvchi profili topilmadi.");
   if (!canTeacherAccessStudent(data.teacherUserId, data.studentId)) {
@@ -259,8 +266,8 @@ function upsertAttendance(data) {
         teacher_id = excluded.teacher_id,
         status = excluded.status,
         note = excluded.note
-    `).run(data.studentId, teacher.id, data.date, data.status, data.note || '');
-    return db.prepare('SELECT * FROM attendance WHERE student_id = ? AND date = ?').get(data.studentId, data.date);
+    `).run(data.studentId, teacher.id, date, data.status, data.note || '');
+    return db.prepare('SELECT * FROM attendance WHERE student_id = ? AND date = ?').get(data.studentId, date);
   });
 }
 
@@ -288,6 +295,7 @@ function listGrades(options) {
 }
 
 function createGrade(data) {
+  const date = checkDate(data.date, 'Sana', true);
   const teacher = teacherRowByUserId(data.teacherUserId);
   if (!teacher) throw new Error("O'qituvchi profili topilmadi.");
   if (!canTeacherAccessStudent(data.teacherUserId, data.studentId)) {
@@ -296,7 +304,7 @@ function createGrade(data) {
   const info = db.prepare(`
     INSERT INTO grades (student_id, teacher_id, subject, grade, comment, date)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(data.studentId, teacher.id, data.subject || 'Umumiy', data.grade, data.comment || '', data.date);
+  `).run(data.studentId, teacher.id, data.subject || 'Umumiy', data.grade, data.comment || '', date);
   return db.prepare('SELECT * FROM grades WHERE id = ?').get(Number(info.lastInsertRowid));
 }
 
@@ -332,7 +340,7 @@ function getAllResults() {
 
 function listParents() {
   const parents = db.prepare(`
-    SELECT p.*, u.username, u.plain_password_enc
+    SELECT p.*, u.username
     FROM parents p LEFT JOIN users u ON u.id = p.user_id
     ORDER BY p.id DESC
   `).all();
@@ -344,7 +352,6 @@ function listParents() {
     full_name: `${p.first_name} ${p.last_name}`.trim(),
     phone: p.phone,
     username: p.username,
-    password: decryptPlainPassword(p.plain_password_enc),
     children: db.prepare(`
       SELECT s.id, (s.first_name || ' ' || s.last_name) AS full_name, s.student_code, s.group_name
       FROM parent_students ps JOIN students s ON s.id = ps.student_id
@@ -446,6 +453,16 @@ function syncGroupStudents(groupId, studentIds) {
     UPDATE students SET group_name = '' WHERE group_name != ''
       AND id NOT IN (SELECT student_id FROM group_students)
   `).run();
+  // Guruhga tayinlangan o'qituvchi ID sini o'quvchilarga ham bog'lash
+  const group = db.prepare('SELECT teacher_id FROM groups WHERE id = ?').get(groupId);
+  if (group && group.teacher_id) {
+    const teacher = db.prepare("SELECT TRIM(first_name || ' ' || last_name) AS full_name FROM teachers WHERE id = ?")
+      .get(Number(group.teacher_id));
+    db.prepare(`
+      UPDATE students SET teacher_id = ?, teacher_name = ?, teacher_review = 0
+      WHERE id IN (SELECT student_id FROM group_students WHERE group_id = ?)
+    `).run(Number(group.teacher_id), teacher ? teacher.full_name : '', groupId);
+  }
 }
 
 function createGroup(data) {
@@ -458,12 +475,62 @@ function createGroup(data) {
   });
 }
 
+// Guruhga yangi o'qituvchi biriktirilganda, uning boshqa guruhlaridagi darslar bilan
+// shu guruhning mavjud dars jadvali kesishishini tekshiradi.
+// Yonma-yon darslar (teng chegaralar, masalan 10:00–11:00 va 11:00–12:00) ruxsat etiladi.
+function assertGroupTeacherScheduleConflict(groupId, teacherId) {
+  if (teacherId === null || teacherId === undefined) return;
+  const own = db.prepare(`
+    SELECT day_of_week, start_time, end_time, subject
+    FROM schedule WHERE group_id = ? ORDER BY day_of_week, start_time, id
+  `).all(groupId);
+  if (!own.length) return;
+
+  const others = db.prepare(`
+    SELECT sc.day_of_week, sc.start_time, sc.end_time, sc.subject,
+           g.name AS group_name,
+           TRIM(t.first_name || ' ' || t.last_name) AS teacher_name
+    FROM schedule sc JOIN groups g ON g.id = sc.group_id
+    LEFT JOIN teachers t ON t.id = g.teacher_id
+    WHERE g.teacher_id = ? AND g.id != ?
+    ORDER BY sc.day_of_week, sc.start_time, sc.id
+  `).all(teacherId, groupId);
+  if (!others.length) return;
+
+  const reasons = [];
+  function addReason(text) { if (reasons.indexOf(text) === -1) reasons.push(text); }
+  for (const s of own) {
+    const sStart = parseTime(s.start_time);
+    const sEnd = parseTime(s.end_time);
+    if (sStart === null || sEnd === null) continue;
+    for (const o of others) {
+      if (Number(o.day_of_week) !== Number(s.day_of_week)) continue;
+      const oStart = parseTime(o.start_time);
+      const oEnd = parseTime(o.end_time);
+      if (oStart === null || oEnd === null) continue;
+      // Faqat haqiqiy kesishuv; teng chegaralar (yonma-yon darslar) kesishmaydi
+      if (!(sStart < oEnd && oStart < sEnd)) continue;
+      const dayName = DAYS_UZ[Number(s.day_of_week) - 1] || `Kun ${s.day_of_week}`;
+      addReason(`${o.teacher_name || "O'qituvchi"} o'qituvchisi ${dayName} kuni ${o.start_time}–${o.end_time} oralig'ida "${o.group_name}" guruhida "${o.subject}" darsini o'tkazadi, bu "${s.subject}" darsi (${s.start_time}–${s.end_time}) bilan kesishadi.`);
+    }
+  }
+  if (reasons.length) {
+    throw Object.assign(new Error("O'qituvchini almashtirib bo'lmaydi: " + reasons.join(' ') +
+      " Boshqa o'qituvchi tanlang yoki dars jadvalini o'zgartiring."), { status: 400 });
+  }
+}
+
 function updateGroup(id, data) {
   return withTransaction(() => {
     const existing = db.prepare('SELECT * FROM groups WHERE id = ?').get(id);
     if (!existing) return null;
+    const newTeacherId = data.teacher_id ? Number(data.teacher_id) : null;
+    const oldTeacherId = existing.teacher_id === null || existing.teacher_id === undefined
+      ? null : Number(existing.teacher_id);
+    // Tranzaksiya ichida tekshirish: kesishuv bo'lsa o'zgarish umuman saqlanmaydi
+    if (newTeacherId !== oldTeacherId) assertGroupTeacherScheduleConflict(Number(id), newTeacherId);
     db.prepare('UPDATE groups SET name = ?, teacher_id = ? WHERE id = ?')
-      .run(data.name, data.teacher_id ? Number(data.teacher_id) : null, id);
+      .run(data.name, newTeacherId, id);
     if (Array.isArray(data.student_ids)) syncGroupStudents(id, data.student_ids);
     return listGroups().find((g) => g.id === id);
   });
@@ -482,7 +549,13 @@ function accessibleGroupIds(role, userId) {
   if (role === 'teacher') {
     const teacher = teacherRowByUserId(userId);
     if (!teacher) return [];
-    return db.prepare('SELECT id FROM groups WHERE teacher_id = ?').all(teacher.id).map((r) => Number(r.id));
+    const byTeacher = db.prepare('SELECT id FROM groups WHERE teacher_id = ?').all(teacher.id).map((r) => Number(r.id));
+    const byStudents = db.prepare(`
+      SELECT DISTINCT gs.group_id FROM group_students gs
+      JOIN students s ON s.id = gs.student_id
+      WHERE s.teacher_id = ? AND s.teacher_review = 0
+    `).all(teacher.id).map((r) => Number(r.group_id));
+    return Array.from(new Set([...byTeacher, ...byStudents]));
   }
   if (role === 'student') {
     const student = studentRowByUserId(userId);
@@ -535,12 +608,71 @@ function validateSchedule(data) {
   if (!Number.isInteger(groupId) || !Number.isInteger(day) || day < 1 || day > 7 || !subject || start === null || end === null) {
     throw Object.assign(new Error("Guruh, kuni, vaqti (HH:MM) va fanini to'g'ri kiriting."), { status: 400 });
   }
-  return { groupId, day, start_time: data.start_time, end_time: data.end_time, subject, room };
+  if (end <= start) {
+    throw Object.assign(new Error("Dars tugash vaqti boshlanish vaqtidan keyin bo'lishi shart."), { status: 400 });
+  }
+  const group = db.prepare('SELECT id, teacher_id FROM groups WHERE id = ?').get(groupId);
+  if (!group) {
+    throw Object.assign(new Error('Tanlangan guruh topilmadi.'), { status: 400 });
+  }
+  return {
+    groupId, day, start, end,
+    start_time: String(data.start_time).trim(),
+    end_time: String(data.end_time).trim(),
+    subject, room, teacherId: group.teacher_id === null || group.teacher_id === undefined ? null : Number(group.teacher_id),
+  };
+}
+
+// Bir kundagi vaqt oralig'i kesishuvini tekshiradi.
+// Yonma-yon darslar (masalan 10:00–11:00 va 11:00–12:00) kesishmaydi deb hisoblanadi.
+// excludeId — tahrirlanayotgan darsning o'zi (o'zi bilan to'qnashuv hisoblanmaydi).
+function assertNoScheduleConflict(v, excludeId) {
+  const skip = excludeId === undefined || excludeId === null ? null : Number(excludeId);
+  const rows = db.prepare(`
+    SELECT sc.id, sc.group_id, sc.start_time, sc.end_time, sc.subject, sc.room,
+           g.name AS group_name, g.teacher_id,
+           (t.first_name || ' ' || t.last_name) AS teacher_name
+    FROM schedule sc JOIN groups g ON g.id = sc.group_id
+    LEFT JOIN teachers t ON t.id = g.teacher_id
+    WHERE sc.day_of_week = ?
+    ORDER BY sc.start_time, sc.id
+  `).all(v.day);
+
+  const roomKey = v.room.toLowerCase();
+  const reasons = [];
+  function addReason(text) { if (reasons.indexOf(text) === -1) reasons.push(text); }
+
+  for (const other of rows) {
+    if (skip !== null && Number(other.id) === skip) continue;
+    const otherStart = parseTime(other.start_time);
+    const otherEnd = parseTime(other.end_time);
+    if (otherStart === null || otherEnd === null) continue;
+    // Faqat haqiqiy kesishuv: teng chegaralar (yonma-yon darslar) ruxsat etiladi
+    if (!(v.start < otherEnd && otherStart < v.end)) continue;
+
+    const sameGroup = Number(other.group_id) === v.groupId;
+    const otherTeacherId = other.teacher_id === null || other.teacher_id === undefined ? null : Number(other.teacher_id);
+    const sameTeacher = !sameGroup && v.teacherId !== null && otherTeacherId !== null && v.teacherId === otherTeacherId;
+    const sameRoom = !sameGroup && Boolean(roomKey) && normalizeRoom(other.room).toLowerCase() === roomKey;
+
+    if (sameGroup) {
+      addReason(`Bu guruhda shu kuni ${other.start_time}–${other.end_time} oralig'ida "${other.subject}" darsi bor.`);
+    } else if (sameTeacher) {
+      addReason(`${other.teacher_name || 'O\'qituvchi'} o\'qituvchisi shu kuni ${other.start_time}–${other.end_time} oralig'ida ${other.group_name} guruhida dars beradi.`);
+    }
+    if (sameRoom) {
+      addReason(`${v.room} xonasi shu kuni ${other.start_time}–${other.end_time} oralig'ida band (${other.group_name}).`);
+    }
+  }
+  if (reasons.length) {
+    throw Object.assign(new Error(reasons.join(' ') + " Boshqa vaqt, guruh yoki xonani tanlang."), { status: 400 });
+  }
 }
 
 function createSchedule(data) {
   const v = validateSchedule(data);
   return withTransaction(() => {
+    assertNoScheduleConflict(v, null);
     const info = db.prepare(`
       INSERT INTO schedule (group_id, day_of_week, start_time, end_time, subject, room)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -550,8 +682,9 @@ function createSchedule(data) {
 }
 
 function updateSchedule(id, data) {
-  const v = validateSchedule(data, id);
+  const v = validateSchedule(data);
   return withTransaction(() => {
+    assertNoScheduleConflict(v, Number(id));
     const info = db.prepare(`
       UPDATE schedule SET group_id = ?, day_of_week = ?, start_time = ?, end_time = ?, subject = ?, room = ?
       WHERE id = ?
@@ -597,24 +730,104 @@ function listPayments(role, userId) {
   }));
 }
 
-function upsertPayment(data) {
+// To'lov summalarini qat'iy tekshirish: faqat butun, manfiy bo'lmagan, chekli son
+// (manfiy, NaN, Infinity, kasr, bo'sh va noto'g'ri qiymatlar rad etiladi)
+function parsePaymentMoney(value, label, positiveOnly) {
+  if (value === undefined || value === null || (typeof value !== 'number' && typeof value !== 'string')) {
+    throw Object.assign(new Error(`${label} to'g'ri son bo'lishi kerak (manfiy, NaN va Infinity qabul qilinmaydi).`), { status: 400 });
+  }
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) {
+    throw Object.assign(new Error(`${label} butun musbat son (so'm) bo'lishi kerak; manfiy, kasr, NaN yoki Infinity kiritib bo'lmaydi.`), { status: 400 });
+  }
+  const num = Number(text);
+  if (!Number.isSafeInteger(num) || num < 0 || (positiveOnly && num === 0)) {
+    throw Object.assign(new Error(
+      positiveOnly
+        ? `${label} 0 dan katta butun son bo'lishi kerak.`
+        : `${label} butun musbat son (so'm) bo'lishi kerak; manfiy, kasr, NaN yoki Infinity kiritib bo'lmaydi.`
+    ), { status: 400 });
+  }
+  return num;
+}
+
+// Ikki marta bosish / qayta yuborishda to'lov takroran qayd etilmasligi uchun
+function findIdempotentPayment(key, scope) {
+  if (!key) return null;
+  const row = db.prepare('SELECT * FROM payment_idempotency WHERE key = ?').get(key);
+  if (!row) return null;
+  if (row.scope !== scope) {
+    throw Object.assign(new Error("Bu so'rov kaliti boshqa to'lov amali uchun ishlatilgan."), { status: 400 });
+  }
+  return db.prepare('SELECT * FROM payments WHERE id = ?').get(row.payment_id) || null;
+}
+
+function saveIdempotentPayment(key, scope, paymentId) {
+  if (!key) return;
+  db.prepare('INSERT INTO payment_idempotency (key, scope, payment_id) VALUES (?, ?, ?)')
+    .run(key, scope, paymentId);
+}
+
+function upsertPayment(data, idempotencyKey) {
   return withTransaction(() => {
     const studentId = Number(data.student_id);
-    const month = String(data.month || '').trim();
-    const amount = Math.max(0, Math.round(Number(data.amount || 0)));
-    const paid = Math.min(amount, Math.max(0, Math.round(Number(data.paid_amount || 0))));
-    const dueDate = String(data.due_date || '');
+    const monthInput = String(data.month || '').trim();
+    const scope = `upsert:${studentId}:${monthInput}`;
+    const replayed = findIdempotentPayment(idempotencyKey, scope);
+    if (replayed) return { payment: replayed, replayed: true };
+
+    if (!Number.isSafeInteger(studentId) || studentId <= 0) {
+      throw Object.assign(new Error("O'quvchi noto'g'ri tanlangan."), { status: 400 });
+    }
+    const month = checkMonth(data.month, 'Oy');
+    const student = db.prepare('SELECT id FROM students WHERE id = ?').get(studentId);
+    if (!student) {
+      throw Object.assign(new Error("Tanlangan o'quvchi topilmadi."), { status: 400 });
+    }
+    const amount = parsePaymentMoney(data.amount, 'Oylik miqdori', false);
+    // To'lov muddati ixtiyoriy: bo'sh qolishi mumkin, noto'g'ri sana aniq xato qaytaradi
+    const dueDate = checkDate(data.due_date, "To'lov muddati", false);
+
     const existing = db.prepare('SELECT * FROM payments WHERE student_id = ? AND month = ?').get(studentId, month);
+    // paid_amount yuborilmasa (undefined) avvalgi to'lov saqlanadi; aniq null/bo'sh/noto'g'ri qiymat rad etiladi
+    const paidProvided = data.paid_amount !== undefined;
+    const paid = paidProvided
+      ? parsePaymentMoney(data.paid_amount, "To'langan summa", false)
+      : (existing ? Number(existing.paid_amount) : 0);
+
     if (existing) {
-      const paidNum = Number(existing.paid_amount);
+      const paidBefore = Number(existing.paid_amount);
+      // Avvalgi to'lovlar va ularning tarixi hech qachon yo'qotilmaydi
+      if (amount < paidBefore) {
+        throw Object.assign(new Error(
+          `Oylik miqdorni allaqachon to'langan summadan (${paidBefore} so'm) kamaytirib bo'lmaydi.`
+        ), { status: 400 });
+      }
+      if (paid < paidBefore) {
+        throw Object.assign(new Error(
+          `Oldingi to'lovlar (${paidBefore} so'm) saqlanadi, to'langan summani kamaytirib bo'lmaydi. Qo'shimcha to'lov qo'shish uchun "To'lov qo'shish" tugmasidan foydalaning.`
+        ), { status: 400 });
+      }
+    }
+    if (paid > amount) {
+      throw Object.assign(new Error(
+        `To'langan summa (${paid} so'm) oylik miqdordan (${amount} so'm) oshib ketdi. Oylik miqdorni oshiring yoki to'langan summani kamaytiring.`
+      ), { status: 400 });
+    }
+
+    if (existing) {
+      const paidBefore = Number(existing.paid_amount);
+      const delta = paid - paidBefore;
       db.prepare('UPDATE payments SET amount = ?, paid_amount = ?, due_date = ? WHERE id = ?')
         .run(amount, paid, dueDate, existing.id);
-      if (paid > paidNum) {
+      if (delta > 0) {
         db.prepare('INSERT INTO payment_history (payment_id, amount, note) VALUES (?, ?, ?)')
-          .run(existing.id, paid - paidNum, "To'lov yangilandi");
+          .run(existing.id, delta, "To'lov yangilandi");
       }
-      return db.prepare('SELECT * FROM payments WHERE id = ?').get(existing.id);
+      saveIdempotentPayment(idempotencyKey, scope, existing.id);
+      return { payment: db.prepare('SELECT * FROM payments WHERE id = ?').get(existing.id), replayed: false };
     }
+
     const info = db.prepare(`
       INSERT INTO payments (student_id, month, amount, paid_amount, due_date)
       VALUES (?, ?, ?, ?, ?)
@@ -624,23 +837,36 @@ function upsertPayment(data) {
       db.prepare('INSERT INTO payment_history (payment_id, amount, note) VALUES (?, ?, ?)')
         .run(id, paid, "Dastlabki to'lov");
     }
-    return db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+    saveIdempotentPayment(idempotencyKey, scope, id);
+    return { payment: db.prepare('SELECT * FROM payments WHERE id = ?').get(id), replayed: false };
   });
 }
 
-function addPayment(id, amount, note) {
+function addPayment(id, amount, note, idempotencyKey) {
   return withTransaction(() => {
-    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(Number(id));
+    const paymentId = Number(id);
+    const scope = `pay:${paymentId}`;
+    const replayed = findIdempotentPayment(idempotencyKey, scope);
+    if (replayed) return { payment: replayed, replayed: true };
+
+    const n = parsePaymentMoney(amount, "To'lov summasi", true);
+    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
     if (!payment) return null;
-    const n = Math.max(0, Math.round(Number(amount) || 0));
     const debt = Number(payment.amount) - Number(payment.paid_amount);
-    const paid = Math.min(n, debt);
-    db.prepare('UPDATE payments SET paid_amount = paid_amount + ? WHERE id = ?').run(paid, Number(id));
-    if (paid > 0) {
-      db.prepare('INSERT INTO payment_history (payment_id, amount, note) VALUES (?, ?, ?)')
-        .run(Number(id), paid, String(note || "To'lov").trim() || "To'lov");
+    if (debt <= 0) {
+      throw Object.assign(new Error("Bu oy uchun qarz yo'q, qo'shimcha to'lov kiritib bo'lmaydi."), { status: 400 });
     }
-    return db.prepare('SELECT * FROM payments WHERE id = ?').get(Number(id));
+    // Qarzdan ortiq to'lov yashirincha kamaytirilmaydi, aniq xato qaytariladi
+    if (n > debt) {
+      throw Object.assign(new Error(
+        `To'lov summasi (${n} so'm) qarzdorlikdan (${debt} so'm) oshib ketdi. Eng ko'p ${debt} so'm kiritishingiz mumkin.`
+      ), { status: 400 });
+    }
+    db.prepare('UPDATE payments SET paid_amount = paid_amount + ? WHERE id = ?').run(n, paymentId);
+    db.prepare('INSERT INTO payment_history (payment_id, amount, note) VALUES (?, ?, ?)')
+      .run(paymentId, n, String(note || "To'lov").trim() || "To'lov");
+    saveIdempotentPayment(idempotencyKey, scope, paymentId);
+    return { payment: db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId), replayed: false };
   });
 }
 
@@ -688,13 +914,9 @@ function updateProfile(role, userId, data) {
       const t = teacherRowByUserId(userId);
       if (!t) return null;
       const fullName = `${data.first_name} ${data.last_name}`.trim();
-      const oldFullName = `${t.first_name} ${t.last_name}`.trim();
       updateUserName(userId, fullName, t.teacher_code);
       db.prepare('UPDATE teachers SET first_name = ?, last_name = ?, phone = ? WHERE id = ?')
         .run(data.first_name, data.last_name, data.phone || '', t.id);
-      if (oldFullName && oldFullName !== fullName) {
-        db.prepare('UPDATE students SET teacher_name = ? WHERE teacher_name = ?').run(fullName, oldFullName);
-      }
     } else if (role === 'student') {
       const s = studentRowByUserId(userId);
       if (!s) return null;
@@ -761,6 +983,7 @@ module.exports = {
   canTeacherAccessStudent,
   getParentStudentIds,
   canParentAccessStudent,
+  accessibleGroupIds,
   getStudentName,
   getStudentSummary,
   attendancePercent,

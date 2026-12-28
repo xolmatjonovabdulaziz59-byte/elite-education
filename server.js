@@ -1,7 +1,37 @@
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+
+// Muhit o'zgaruvchilari: mahalliy .env faylidan (faqat mavjud bo'lsa, muhitni bosmaydi)
+function loadDotEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
+    if (!m || process.env[m[1]] !== undefined) continue;
+    let value = m[2].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[m[1]] = value;
+  }
+}
+loadDotEnv(process.env.ELITE_DOTENV_FILE || path.join(__dirname, '.env'));
+
+const PORT = process.env.PORT || 3000;
+const isHosted = Boolean(process.env.RENDER || process.env.NODE_ENV === 'production');
+const WEAK_SECRETS = new Set([
+  'elite-education-secret-change-me', 'replace-with-at-least-32-random-characters',
+  'change-me', 'secret', 'changeme',
+]);
+const sessionSecret = String(process.env.SESSION_SECRET || '');
+if (sessionSecret.length < 32 || WEAK_SECRETS.has(sessionSecret.toLowerCase())) {
+  throw new Error("SESSION_SECRET muhit o'zgaruvchisida belgilanishi shart (kamida 32 belgi, zaif standart kalitlar taqiqlanadi).");
+}
+
 const express = require('express');
 const session = require('express-session');
 const bcrypt = require('bcryptjs');
+const { loginBlockSeconds, recordFailedLogin, resetLoginFailures } = require('./security');
 const {
   initDb,
   getUserByUsername,
@@ -17,32 +47,34 @@ const {
   updateStudent,
   deleteStudent,
   updateUserPassword,
+  getAuthVersion,
   getStats,
   getStudentTrend,
   getRecentStudents,
   getTeacherByUserId,
   getStudentByUserId,
-  getStudentsByTeacherName,
+  getStudentsByTeacherId,
 } = require('./db');
 const { initExtendedDb } = require('./db-extended');
 const { registerExtendedRoutes } = require('./routes-extended');
+const { initFeaturesDb } = require('./features-db');
+const { registerFeatureRoutes } = require('./routes-features');
+const SSE = require('./sse-hub');
+const { initAvatars, avatarVersion, registerAvatarRoutes } = require('./avatar-db');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-const isHosted = Boolean(process.env.RENDER);
-if (isHosted && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) {
-  throw new Error('Set a strong SESSION_SECRET (at least 32 characters) on Render.');
-}
 if (isHosted) app.set('trust proxy', 1);
 
 initDb();
 initExtendedDb();
+initFeaturesDb();
+initAvatars();
 
-app.use(express.json());
+app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: false }));
 app.use(
   session({
-    secret: process.env.SESSION_SECRET || 'elite-education-secret-change-me',
+    secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -54,6 +86,44 @@ app.use(
   })
 );
 
+// Sessiya bekor qilinganda (chiqish, parol almashish, foydalanuvchi o'chirilishi)
+// shu sessiyaga tegishli SSE ulanishi darhol yopiladi
+app.use((req, res, next) => {
+  if (req.session && typeof req.session.destroy === 'function') {
+    const sessionId = req.sessionID;
+    const origDestroy = req.session.destroy.bind(req.session);
+    req.session.destroy = function (cb) {
+      SSE.closeSessionConnections(sessionId, 'session-destroyed');
+      return origDestroy(cb);
+    };
+  }
+  next();
+});
+
+// Parol yangilanganda barcha eski sessiyalar bekor qilinadi va SSE oqimlari yopiladi
+app.use((req, res, next) => {
+  if (!req.session || !req.session.user) return next();
+  const version = getAuthVersion(req.session.user.id);
+  if (version === null || version !== Number(req.session.user.authVersion || 0)) {
+    SSE.closeUserConnections(req.session.user.id, 'auth-version-changed');
+    return req.session.destroy(() => {
+      res.clearCookie('connect.sid');
+      if (req.path.startsWith('/api/')) {
+        return res.status(401).json({ error: 'Sessiya tugagan. Qayta tizimga kiring.' });
+      }
+      return res.redirect('/');
+    });
+  }
+  return next();
+});
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
 app.use('/style.css', express.static(path.join(__dirname, 'public', 'style.css')));
 app.use('/js', express.static(path.join(__dirname, 'public', 'js')));
 
@@ -64,7 +134,13 @@ function safeUser(user) {
     role: user.role,
     username: user.username,
     full_name: user.full_name,
+    avatar_version: avatarVersion(user.id),
   };
+}
+
+function sessionUser(user) {
+  if (!user) return null;
+  return Object.assign(safeUser(user), { authVersion: Number(user.auth_version || 0) });
 }
 
 function roleHome(role) {
@@ -130,6 +206,40 @@ function validateRequired(fields, body) {
     }
   }
   return null;
+}
+
+function validPassword(value) {
+  return typeof value === 'string' && value.length >= 8 && value.length <= 128;
+}
+
+function publicTeacher(t) {
+  return {
+    id: t.id,
+    user_id: t.user_id || null,
+    first_name: t.first_name,
+    last_name: t.last_name,
+    phone: t.phone,
+    teacher_code: t.teacher_code,
+    username: t.username,
+    salary: t.salary,
+    students_count: t.students_count,
+    status: t.status,
+  };
+}
+
+function publicStudent(s) {
+  return {
+    id: s.id,
+    user_id: s.user_id || null,
+    first_name: s.first_name,
+    last_name: s.last_name,
+    student_code: s.student_code,
+    username: s.username,
+    group_name: s.group_name,
+    teacher_name: s.teacher_name,
+    teacher_id: s.teacher_id || null,
+    teacher_review: Number(s.teacher_review || 0),
+  };
 }
 
 function handleDbError(res, err, fallbackMessage) {
@@ -199,30 +309,61 @@ app.get('/parent/payments', requireRole('parent'), (req, res) => sendView(res, '
 app.get('/parent/profile', requireRole('parent'), (req, res) => sendView(res, 'parent-profile.html'));
 app.get('/parent/settings', requireRole('parent'), (req, res) => sendView(res, 'parent-settings.html'));
 
+// Yangi bo'limlar (vazifalar, testlar, xabarlar, reyting)
+app.get('/admin/homework', requireRole('admin'), (req, res) => sendView(res, 'admin-homework.html'));
+app.get('/admin/tests', requireRole('admin'), (req, res) => sendView(res, 'admin-tests.html'));
+app.get('/admin/messages', requireRole('admin'), (req, res) => sendView(res, 'admin-messages.html'));
+app.get('/admin/rating', requireRole('admin'), (req, res) => sendView(res, 'admin-rating.html'));
+app.get('/teacher/homework', requireRole('teacher'), (req, res) => sendView(res, 'teacher-homework.html'));
+app.get('/teacher/tests', requireRole('teacher'), (req, res) => sendView(res, 'teacher-tests.html'));
+app.get('/teacher/messages', requireRole('teacher'), (req, res) => sendView(res, 'teacher-messages.html'));
+app.get('/teacher/rating', requireRole('teacher'), (req, res) => sendView(res, 'teacher-rating.html'));
+app.get('/student/homework', requireRole('student'), (req, res) => sendView(res, 'student-homework.html'));
+app.get('/student/tests', requireRole('student'), (req, res) => sendView(res, 'student-tests.html'));
+app.get('/student/rating', requireRole('student'), (req, res) => sendView(res, 'student-rating.html'));
+app.get('/parent/homework', requireRole('parent'), (req, res) => sendView(res, 'parent-homework.html'));
+app.get('/parent/tests', requireRole('parent'), (req, res) => sendView(res, 'parent-tests.html'));
+app.get('/parent/messages', requireRole('parent'), (req, res) => sendView(res, 'parent-messages.html'));
+app.get('/parent/rating', requireRole('parent'), (req, res) => sendView(res, 'parent-rating.html'));
+
 // ---------- Auth ----------
+// Mavjud bo'lmagan foydalanuvchida ham vaqt farqi orqali ID ni aniqlash imkoni bo'lmasligi uchun
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10);
+
 app.post('/api/login', (req, res) => {
   const { role, username, password } = req.body || {};
   const allowedRoles = ['admin', 'teacher', 'student', 'parent'];
 
-  if (!role || !username || !password) {
+  if (typeof role !== 'string' || typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password || username.length > 128 || password.length > 256) {
     return res.status(400).json({ error: "Rol, ID va parolni kiriting." });
   }
   if (!allowedRoles.includes(role)) {
     return res.status(400).json({ error: "Noto'g'ri foydalanuvchi turi." });
   }
 
-  const user = getUserByUsername(String(username).trim());
-  if (!user || user.role !== role) {
-    return res.status(401).json({ error: "ID, parol yoki foydalanuvchi turi noto'g'ri." });
+  const id = String(username).trim();
+  const retryAfter = loginBlockSeconds(req, id);
+  if (retryAfter > 0) {
+    res.setHeader('Retry-After', String(retryAfter));
+    return res.status(429).json({ error: `Juda ko'p noto'g'ri login urinishi. ${Math.max(1, Math.ceil(retryAfter / 60))} daqiqadan keyin qayta urinib ko'ring.` });
   }
 
-  const ok = bcrypt.compareSync(String(password), user.password_hash);
+  const user = getUserByUsername(id);
+  const roleMatches = Boolean(user && user.role === role);
+  const ok = roleMatches ? bcrypt.compareSync(String(password), user.password_hash) : false;
+  if (!roleMatches) bcrypt.compareSync(String(password), DUMMY_PASSWORD_HASH);
   if (!ok) {
+    recordFailedLogin(req, id);
     return res.status(401).json({ error: "ID, parol yoki foydalanuvchi turi noto'g'ri." });
   }
 
-  req.session.user = safeUser(user);
-  return res.json({ ok: true, redirect: roleHome(user.role), user: safeUser(user) });
+  resetLoginFailures(req, id);
+  // Sessiya fixatsiyasining oldini olish uchun har login yangi sessiya ID si yaratiladi
+  return req.session.regenerate((err) => {
+    if (err) return res.status(500).json({ error: 'Sessiya yaratishda xatolik.' });
+    req.session.user = sessionUser(user);
+    return res.json({ ok: true, redirect: roleHome(user.role), user: safeUser(user) });
+  });
 });
 
 app.post('/api/logout', (req, res) => {
@@ -232,6 +373,8 @@ app.post('/api/logout', (req, res) => {
   });
 });
 
+registerAvatarRoutes(app, requireAuth);
+
 app.get('/api/me', requireAuth, (req, res) => {
   const fresh = getUserById(req.session.user.id);
   if (!fresh) {
@@ -239,7 +382,7 @@ app.get('/api/me', requireAuth, (req, res) => {
       res.status(401).json({ error: 'Sessiya tugagan.' });
     });
   }
-  req.session.user = safeUser(fresh);
+  req.session.user = sessionUser(fresh);
   res.json({ user: safeUser(fresh) });
 });
 
@@ -266,45 +409,59 @@ app.get('/api/admin/activity', requireRole('admin'), (req, res) => {
 // ---------- Admin: teachers ----------
 app.get('/api/admin/teachers', requireRole('admin'), (req, res) => {
   try {
-    const teachers = listTeachers().map((t) => ({
-      id: t.id,
-      user_id: t.user_id || null,
-      first_name: t.first_name,
-      last_name: t.last_name,
-      phone: t.phone,
-      teacher_code: t.teacher_code,
-      username: t.username,
-      password: t.password,
-      salary: t.salary,
-      students_count: t.students_count,
-      status: t.status,
-    }));
-    res.json({ teachers });
+    res.json({ teachers: listTeachers().map(publicTeacher) });
   } catch (err) {
     handleDbError(res, err, "O'qituvchilar ro'yxatini olishda xatolik.");
   }
 });
 
 app.post('/api/admin/teachers', requireRole('admin'), (req, res) => {
-  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'password', 'salary', 'students_count'], req.body || {});
+  const b = req.body || {};
+  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'password', 'salary', 'students_count'], b);
   if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
+  if (!validPassword(b.password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
   try {
-    const created = createTeacher(req.body);
-    res.status(201).json({ ok: true, teacher: getTeacherById(created.id) });
+    const created = createTeacher(b);
+    // Parol faqat bir marta, yaratish javobida qaytariladi
+    res.status(201).json({ ok: true, teacher: publicTeacher(getTeacherById(created.id)), password: String(b.password) });
   } catch (err) {
     handleDbError(res, err, "O'qituvchini saqlashda xatolik.");
   }
 });
 
 app.put('/api/admin/teachers/:id', requireRole('admin'), (req, res) => {
-  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'salary', 'students_count'], req.body || {});
+  const b = req.body || {};
+  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'salary', 'students_count'], b);
   if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
+  if (b.password !== undefined && b.password !== '' && !validPassword(b.password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
   try {
-    const updated = updateTeacher(Number(req.params.id), req.body);
+    const updated = updateTeacher(Number(req.params.id), b);
     if (!updated) return res.status(404).json({ error: "O'qituvchi topilmadi." });
-    res.json({ ok: true, teacher: updated });
+    const body = { ok: true, teacher: publicTeacher(updated) };
+    if (b.password) body.password = String(b.password);
+    res.json(body);
   } catch (err) {
     handleDbError(res, err, "O'qituvchini yangilashda xatolik.");
+  }
+});
+
+app.post('/api/admin/teachers/:id/password', requireRole('admin'), (req, res) => {
+  const password = (req.body || {}).password;
+  if (!validPassword(password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
+  try {
+    const teacher = getTeacherById(Number(req.params.id));
+    if (!teacher) return res.status(404).json({ error: "O'qituvchi topilmadi." });
+    if (!teacher.user_id) return res.status(400).json({ error: "Bu o'qituvchiga tizimga kirish hisobi biriktirilmagan." });
+    updateUserPassword(teacher.user_id, password);
+    res.json({ ok: true, password: String(password) });
+  } catch (err) {
+    handleDbError(res, err, "Parolni yangilashda xatolik.");
   }
 });
 
@@ -321,43 +478,59 @@ app.delete('/api/admin/teachers/:id', requireRole('admin'), (req, res) => {
 // ---------- Admin: students ----------
 app.get('/api/admin/students', requireRole('admin'), (req, res) => {
   try {
-    const students = listStudents().map((s) => ({
-      id: s.id,
-      user_id: s.user_id || null,
-      first_name: s.first_name,
-      last_name: s.last_name,
-      student_code: s.student_code,
-      username: s.username,
-      password: s.password,
-      group_name: s.group_name,
-      teacher_name: s.teacher_name,
-    }));
-    res.json({ students });
+    res.json({ students: listStudents().map(publicStudent) });
   } catch (err) {
     handleDbError(res, err, "O'quvchilar ro'yxatini olishda xatolik.");
   }
 });
 
 app.post('/api/admin/students', requireRole('admin'), (req, res) => {
-  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'password', 'group_name'], req.body || {});
+  const b = req.body || {};
+  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'password', 'group_name'], b);
   if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
+  if (!validPassword(b.password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
   try {
-    const created = createStudent(req.body);
-    res.status(201).json({ ok: true, student: getStudentById(created.id) });
+    const created = createStudent(b);
+    // Parol faqat bir marta, yaratish javobida qaytariladi
+    res.status(201).json({ ok: true, student: publicStudent(getStudentById(created.id)), password: String(b.password) });
   } catch (err) {
     handleDbError(res, err, "O'quvchini saqlashda xatolik.");
   }
 });
 
 app.put('/api/admin/students/:id', requireRole('admin'), (req, res) => {
-  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'group_name'], req.body || {});
+  const b = req.body || {};
+  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'group_name'], b);
   if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
+  if (b.password !== undefined && b.password !== '' && !validPassword(b.password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
   try {
-    const updated = updateStudent(Number(req.params.id), req.body);
+    const updated = updateStudent(Number(req.params.id), b);
     if (!updated) return res.status(404).json({ error: "O'quvchi topilmadi." });
-    res.json({ ok: true, student: updated });
+    const body = { ok: true, student: publicStudent(updated) };
+    if (b.password) body.password = String(b.password);
+    res.json(body);
   } catch (err) {
     handleDbError(res, err, "O'quvchini yangilashda xatolik.");
+  }
+});
+
+app.post('/api/admin/students/:id/password', requireRole('admin'), (req, res) => {
+  const password = (req.body || {}).password;
+  if (!validPassword(password)) {
+    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+  }
+  try {
+    const student = getStudentById(Number(req.params.id));
+    if (!student) return res.status(404).json({ error: "O'quvchi topilmadi." });
+    if (!student.user_id) return res.status(400).json({ error: "Bu o'quvchiga tizimga kirish hisobi biriktirilmagan." });
+    updateUserPassword(student.user_id, password);
+    res.json({ ok: true, password: String(password) });
+  } catch (err) {
+    handleDbError(res, err, "Parolni yangilashda xatolik.");
   }
 });
 
@@ -379,7 +552,7 @@ app.get('/api/teacher/me', requireRole('teacher'), (req, res) => {
       return res.status(404).json({ error: "O'qituvchi profili topilmadi." });
     }
     const fullName = `${teacher.first_name} ${teacher.last_name}`.trim();
-    const students = getStudentsByTeacherName(fullName);
+    const students = getStudentsByTeacherId(teacher.id);
     res.json({
       profile: {
         id: teacher.id,
@@ -422,6 +595,7 @@ app.get('/api/student/me', requireRole('student'), (req, res) => {
 
 // ---------- Kengaytirilgan bo'limlar ----------
 registerExtendedRoutes(app, { requireRole, requireAnyRole, requireAuth, roleHome, handleDbError });
+registerFeatureRoutes(app, { requireRole, requireAnyRole, requireAuth, roleHome, handleDbError });
 
 // ---------- Fallback ----------
 app.use((req, res) => {

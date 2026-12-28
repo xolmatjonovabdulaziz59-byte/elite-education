@@ -15,9 +15,10 @@
 
   function icon(name) { return '<i data-lucide="' + name + '"></i>'; }
   function refresh() { E.icons(); }
-  function today() { return new Date().toISOString().slice(0, 10); }
-  function monthNow() { return today().slice(0, 7); }
-  function errText(err) { return esc(err && err.message ? err.message : 'Xatolik yuz berdi.'); }
+  var today = E.today;
+  var monthNow = E.monthNow;
+  // Xato matni textContent / toast orqali chiqariladi: HTML kodlash xabar buzmasligi uchun
+  function errText(err) { return err && err.message ? String(err.message) : 'Xatolik yuz berdi.'; }
 
   function statsCard(iconName, title, value, subtitle, color) {
     return '<div class="stat-card card-' + (color || 'purple') + '">'
@@ -81,6 +82,21 @@
   function errorBox(id) { return '<p id="' + (id || 'pageError') + '" class="error-message" aria-live="polite"></p>'; }
   function val(id) { var el = root.querySelector('#' + id); return el ? el.value : ''; }
   function setVal(id, value) { var el = root.querySelector('#' + id); if (el) el.value = value; }
+
+  // To'lov summalarini frontend ham qat'iy tekshiradi (server ham xuddi shunday tekshiradi)
+  function paymentMoney(raw, label, positiveOnly) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text))) {
+      throw new Error(label + " butun musbat son (so'm) bo'lishi kerak; manfiy, kasr, NaN yoki Infinity kiritib bo'lmaydi.");
+    }
+    var n = Number(text);
+    if (positiveOnly && n === 0) throw new Error(label + " 0 dan katta bo'lishi kerak.");
+    return n;
+  }
+  function requestKey() {
+    try { if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID(); } catch (e) {}
+    return 'pay-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  }
 
   // =========================================================
   // ADMIN: GURUHLAR
@@ -156,7 +172,7 @@
         E.toast(editingId ? 'Guruh yangilandi' : 'Guruh yaratildi');
         editingId = null;
         await reload();
-      } catch (err) { showError(box, errText(err)); }
+      } catch (err) { showError(box, err && err.message ? err.message : errText(err)); }
     });
 
     root.addEventListener('click', async function (e) {
@@ -255,6 +271,47 @@
       draw();
     }
 
+    function toMinutes(value) {
+      var m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || '').trim());
+      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+    }
+
+    // Serverdagi tekshiruv bilan bir xil qoidalar: vaqt tartibi va 3 turdagi to'qnashuv
+    function scheduleError(payload) {
+      var start = toMinutes(payload.start_time);
+      var end = toMinutes(payload.end_time);
+      if (start === null || end === null) return "Boshlanish va tugash vaqtini HH:MM formatida kiriting.";
+      if (end <= start) return "Dars tugash vaqti boshlanish vaqtidan keyin bo'lishi shart.";
+      var group = groups.find(function (g) { return Number(g.id) === Number(payload.group_id); });
+      if (!group) return 'Guruh topilmadi.';
+      var roomKey = payload.room.toLowerCase();
+      var reasons = [];
+      function addReason(text) { if (reasons.indexOf(text) === -1) reasons.push(text); }
+      lessons.forEach(function (other) {
+        if (editingId && Number(other.id) === editingId) return;
+        if (Number(other.day_of_week) !== Number(payload.day_of_week)) return;
+        var oStart = toMinutes(other.start_time);
+        var oEnd = toMinutes(other.end_time);
+        if (oStart === null || oEnd === null || !(start < oEnd && oStart < end)) return;
+        var otherGroup = groups.find(function (g) { return Number(g.id) === Number(other.group_id); });
+        var sameGroup = Number(other.group_id) === Number(payload.group_id);
+        var sameTeacher = !sameGroup && group.teacher_id != null && otherGroup &&
+          Number(otherGroup.teacher_id) === Number(group.teacher_id);
+        var sameRoom = !sameGroup && Boolean(roomKey) &&
+          String(other.room || '').trim().toLowerCase() === roomKey;
+        if (sameGroup) {
+          addReason(`Bu guruhda shu kuni ${other.start_time}–${other.end_time} oralig'ida "${other.subject}" darsi bor.`);
+        } else if (sameTeacher) {
+          addReason(`${group.teacher_name || other.teacher_name || "O'qituvchi"} o'qituvchisi shu kuni ${other.start_time}–${other.end_time} oralig'ida ${other.group_name} guruhida dars beradi.`);
+        }
+        if (sameRoom) {
+          addReason(`${payload.room} xonasi shu kuni ${other.start_time}–${other.end_time} oralig'ida band (${other.group_name}).`);
+        }
+      });
+      if (reasons.length) return reasons.join(' ') + " Boshqa vaqt, guruh yoki xonani tanlang.";
+      return null;
+    }
+
     root.addEventListener('submit', async function (e) {
       if (e.target.id !== 'lessonForm') return;
       e.preventDefault();
@@ -269,6 +326,8 @@
         room: val('lRoom').trim(),
       };
       if (!payload.group_id) return showError(box, 'Avval guruh yarating.');
+      var localError = scheduleError(payload);
+      if (localError) return showError(box, localError);
       try {
         if (editingId) await E.api('/api/admin/schedule/' + editingId, { method: 'PUT', body: payload });
         else await E.api('/api/admin/schedule', { method: 'POST', body: payload });
@@ -276,7 +335,7 @@
         editingId = null;
         editingLesson = null;
         await reload();
-      } catch (err) { showError(box, errText(err)); }
+      } catch (err) { showError(box, err && err.message ? err.message : errText(err)); }
     });
 
     root.addEventListener('click', async function (e) {
@@ -452,19 +511,15 @@
         + '</form></section>'
         + '<section class="panel cyan-edge"><h3>' + icon('users') + ' Ota-onalar ro\'yxati</h3>'
         + '<p class="panel-subtitle">' + parents.length + ' ta ota-ona</p>'
-        + tableHtml(['Ism-familiya', 'ID', 'Parol', 'Telefon', 'Farzandlar', 'Amallar'],
+        + tableHtml(['Ism-familiya', 'ID', 'Telefon', 'Farzandlar', 'Amallar'],
           parents.map(function (p) {
-            var title = p.password ? "Parolni ko'rsatish" : 'Bu hisob uchun parol saqlanmagan';
             return '<tr><td><strong>' + esc(p.full_name) + '</strong></td>'
               + '<td>' + esc(p.username || '-') + '</td>'
-              + '<td><div class="password-cell"><span class="password-value">••••••••</span>'
-              + '<button type="button" class="password-eye" data-action="toggle-password" data-id="' + p.id + '" data-visible="false"'
-              + (p.password ? '' : ' disabled') + ' aria-label="' + title + '" title="' + title + '">'
-              + icon('eye') + '</button></div></td>'
               + '<td>' + esc(p.phone || '-') + '</td>'
               + '<td class="muted">' + esc((p.children || []).map(function (c) { return c.full_name; }).join(', ') || '-') + '</td>'
               + '<td><div class="actions">'
               + '<button type="button" class="edit-btn" data-action="edit" data-id="' + p.id + '" title="Tahrirlash">' + icon('pencil') + '</button>'
+              + '<button type="button" class="reset-password-btn" data-action="reset-password" data-id="' + p.id + '" title="Parolni yangilash">' + icon('key-round') + ' Parolni yangilash</button>'
               + '<button type="button" class="delete-btn" data-action="delete" data-id="' + p.id + '" title="O\'chirish">' + icon('trash-2') + '</button>'
               + '</div></td></tr>';
           }), 'Ota-onalar hali yo\'q')
@@ -501,11 +556,16 @@
         return showError(box, 'Ism, familiya, ID va parolni to\'ldiring.');
       }
       try {
-        if (editingId) await E.api('/api/admin/parents/' + editingId, { method: 'PUT', body: payload });
-        else await E.api('/api/admin/parents', { method: 'POST', body: payload });
+        var res = editingId
+          ? await E.api('/api/admin/parents/' + editingId, { method: 'PUT', body: payload })
+          : await E.api('/api/admin/parents', { method: 'POST', body: payload });
         E.toast(editingId ? 'Ota-ona yangilandi' : 'Ota-ona hisobi yaratildi');
         editingId = null;
         await reload();
+        if (res && res.password) {
+          E.showOneTimePassword(res.password, 'Yangi ota-ona paroli',
+            'Parol faqat bir marta ko\'rsatiladi. Yopgach, uni qayta ko\'rib bo\'lmaydi. Ota-onaga yetkazib qo\'ying.');
+        }
       } catch (err) { showError(box, errText(err)); }
     });
 
@@ -516,29 +576,20 @@
       var id = Number(btn.getAttribute('data-id'));
       var p = parents.find(function (x) { return Number(x.id) === id; });
       if (!p) return;
-      if (btn.getAttribute('data-action') === 'toggle-password') {
-        var visible = btn.getAttribute('data-visible') === 'true';
-        var valueEl = btn.closest('.password-cell').querySelector('.password-value');
-        if (visible) {
-          valueEl.textContent = '••••••••';
-          valueEl.classList.remove('missing');
-          btn.innerHTML = icon('eye');
-          btn.setAttribute('aria-label', "Parolni ko'rsatish");
-          btn.setAttribute('title', "Parolni ko'rsatish");
-        } else {
-          valueEl.textContent = p.password || 'Saqlanmagan';
-          valueEl.classList.toggle('missing', !p.password);
-          btn.innerHTML = icon('eye-off');
-          btn.setAttribute('aria-label', 'Parolni yashirish');
-          btn.setAttribute('title', 'Parolni yashirish');
-        }
-        btn.setAttribute('data-visible', visible ? 'false' : 'true');
-        refresh();
-        return;
-      }
       if (btn.getAttribute('data-action') === 'edit') {
         editingId = id;
         draw();
+      } else if (btn.getAttribute('data-action') === 'reset-password') {
+        E.askNewPassword(p.full_name, async function (password) {
+          var res = await E.api('/api/admin/parents/' + id + '/password', {
+            method: 'POST',
+            body: { password: password },
+          });
+          if (res && res.password) {
+            E.showOneTimePassword(res.password, 'Yangi parol saqlandi',
+              'Eski parol va barcha eski sessiyalar bekor qilindi. Bu parol faqat bir marta ko\'rsatiladi.');
+          }
+        });
       } else if (btn.getAttribute('data-action') === 'delete') {
         if (!confirm('"' + p.full_name + '" hisobini o\'chirishni tasdiqlaysizmi?')) return;
         try {
@@ -560,7 +611,7 @@
       payments.map(function (p) {
         var historyRows = (p.history || []).map(function (h) {
           return '<div class="muted" style="font-size:11px;margin-top:3px">+ ' + esc(money(h.amount)) + ' so\'m · '
-            + esc(h.paid_at) + (h.note ? ' · ' + esc(h.note) : '') + '</div>';
+            + esc(E.fmtTimestamp(h.paid_at)) + (h.note ? ' · ' + esc(h.note) : '') + '</div>';
         }).join('');
         return '<tr><td><strong>' + esc(p.student_name) + '</strong><div class="muted">' + esc(p.student_code || '') + '</div></td>'
           + '<td>' + esc(p.month) + '</td>'
@@ -617,43 +668,67 @@
       draw();
     }
 
+    var submitting = false;
     root.addEventListener('submit', async function (e) {
-      if (e.target.id !== 'paymentForm') return;
+      if (e.target.id !== 'paymentForm' || submitting) return;
       e.preventDefault();
       var box = root.querySelector('#paymentError');
+      var submitBtn = root.querySelector('#paymentForm button[type="submit"]');
       hideError(box);
       try {
+        var studentId = Number(val('payStudent'));
+        var month = val('payMonth').trim();
+        if (!studentId) throw new Error("O'quvchini tanlang.");
+        if (!E.isValidMonth(month)) throw E.monthError(month, 'Oy');
+        var dueDate = E.checkDate(val('payDue'), "To'lov muddati", false);
+        var amount = paymentMoney(val('payAmount'), 'Oylik miqdori', false);
+        var paid = paymentMoney(val('payPaid'), "To'langan summa", false);
+        if (paid > amount) {
+          throw new Error("To'langan summa (" + money(paid) + " so'm) oylik miqdordan (" + money(amount) + " so'm) oshib ketdi. Oylik miqdorni oshiring yoki to'langan summani kamaytiring.");
+        }
+        submitting = true;
+        if (submitBtn) submitBtn.disabled = true;
         await E.api('/api/admin/payments', {
           method: 'POST',
+          headers: { 'Idempotency-Key': requestKey() },
           body: {
-            student_id: Number(val('payStudent')),
-            month: val('payMonth'),
-            amount: Number(val('payAmount')),
-            paid_amount: Number(val('payPaid')),
-            due_date: val('payDue'),
+            student_id: studentId,
+            month: month,
+            amount: amount,
+            paid_amount: paid,
+            due_date: dueDate,
           },
         });
         E.toast("To'lov saqlandi");
         await reload();
-      } catch (err) { showError(box, errText(err)); }
+      } catch (err) { showError(box, err && err.message ? err.message : errText(err)); }
+      finally { submitting = false; if (submitBtn) submitBtn.disabled = false; }
     });
 
+    var paying = false;
     root.addEventListener('click', async function (e) {
       var btn = e.target.closest('button[data-pay-id]');
-      if (!btn) return;
+      if (!btn || paying) return;
       var id = Number(btn.getAttribute('data-pay-id'));
       var p = payments.find(function (x) { return Number(x.id) === id; });
       var input = prompt('"' + p.student_name + '" (' + p.month + ') uchun qo\'shimcha to\'lov summasi (so\'m):\nQarzdorlik: ' + p.debt);
       if (input === null) return;
-      if (!/^\d+$/.test(String(input).trim()) || Number(input) <= 0) {
-        return E.toast("To'lov summasi musbat butun son bo'lishi kerak.", true);
-      }
-      var amount = Number(input);
       try {
-        await E.api('/api/admin/payments/' + id + '/pay', { method: 'POST', body: { amount: amount } });
+        var amount = paymentMoney(input, "To'lov summasi", true);
+        if (amount > Number(p.debt || 0)) {
+          throw new Error("To'lov summasi (" + money(amount) + " so'm) qarzdorlikdan (" + money(p.debt) + " so'm) oshib ketdi. Eng ko'p " + money(p.debt) + " so'm kiritishingiz mumkin.");
+        }
+        paying = true;
+        btn.disabled = true;
+        await E.api('/api/admin/payments/' + id + '/pay', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': requestKey() },
+          body: { amount: amount },
+        });
         E.toast("To'lov qo'shildi");
         await reload();
-      } catch (err) { E.toast(errText(err), true); }
+      } catch (err) { E.toast(err && err.message ? err.message : errText(err), true); }
+      finally { paying = false; btn.disabled = false; }
     });
 
     draw();
@@ -767,10 +842,16 @@
       draw();
     }
 
-    root.addEventListener('change', function (e) {
+    root.addEventListener('change', async function (e) {
       if (e.target.id === 'attDate') {
-        selectedDate = e.target.value || today();
-        loadDate();
+        try {
+          selectedDate = E.checkDate(e.target.value, 'Sana', false, today());
+        } catch (err) {
+          E.toast(err.message, true);
+          setVal('attDate', selectedDate);
+          return;
+        }
+        await loadDate();
       }
     });
 
@@ -786,6 +867,7 @@
       var id = Number(btn.getAttribute('data-save-student'));
       var tr = btn.closest('tr');
       try {
+        E.checkDate(selectedDate, 'Sana', true);
         await E.api('/api/attendance', {
           method: 'POST',
           body: {
@@ -857,6 +939,7 @@
       var box = root.querySelector('#gradeError');
       hideError(box);
       try {
+        var gradeDate = E.checkDate(val('grDate'), 'Sana', true);
         await E.api('/api/grades', {
           method: 'POST',
           body: {
@@ -864,7 +947,7 @@
             subject: val('grSubject').trim(),
             grade: Number(val('grGrade')),
             comment: val('grComment').trim(),
-            date: val('grDate'),
+            date: gradeDate,
           },
         });
         E.toast('Baho saqlandi');
@@ -1002,12 +1085,37 @@
   // =========================================================
   function avatarKey(user) { return 'elite_avatar_' + (user && user.id); }
 
-  function drawAvatar(el, name, user) {
-    var img = null;
-    try { img = localStorage.getItem(avatarKey(user)); } catch (e) {}
-    el.innerHTML = (img ? '<img src="' + img + '" alt="Profil rasmi">' : esc(E.initials(name)))
-      + '<label class="avatar-upload" title="Rasm yuklash">' + icon('camera')
-      + '<input type="file" id="avatarInput" accept="image/*"></label>';
+  function oldAvatar(user) {
+    try {
+      var v = localStorage.getItem(avatarKey(user));
+      return v && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : '';
+    } catch (_) { return ''; }
+  }
+
+  async function encodeAvatar(file) {
+    if (!file || !/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)) throw new Error('PNG, JPEG, WebP yoki GIF rasm tanlang.');
+    if (file.size > 5 * 1024 * 1024) throw new Error('Rasm 5 MB dan katta bo\'lmasligi kerak.');
+    var bitmap = await createImageBitmap(file);
+    try {
+      if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40000000) throw new Error('Rasm o\'lchami juda katta.');
+      var scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return { mime_type: 'image/jpeg', data_base64: canvas.toDataURL('image/jpeg', 0.88).split(',')[1] };
+    } finally { bitmap.close(); }
+  }
+
+  function drawAvatar(el, name, version) {
+    E.setAvatar(el, name, version);
+    var label = document.createElement('label');
+    label.className = 'avatar-upload';
+    label.title = 'Rasm yuklash';
+    label.innerHTML = icon('camera') + '<input type="file" id="avatarInput" accept="image/png,image/jpeg,image/webp,image/gif">';
+    el.appendChild(label);
   }
 
   async function profilePage() {
@@ -1022,7 +1130,9 @@
       + '<div class="profile-hero"><div class="avatar-lg" id="profileAvatar"></div>'
       + '<div><h3 style="margin-bottom:4px">' + esc(p.full_name) + '</h3>'
       + '<span class="badge badge-purple">' + esc(E.ROLE_LABELS[p.role] || p.role) + '</span>'
-      + '<div class="muted" style="margin-top:8px">ID: ' + esc(p.username) + '</div></div></div>'
+      + '<div class="muted" style="margin-top:8px">ID: ' + esc(p.username) + '</div>'
+      + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-ghost btn-small" id="avatarRemove" type="button" hidden>Rasmni olib tashlash</button>'
+      + '<button class="btn btn-ghost btn-small" id="avatarMigrate" type="button" hidden>Eski rasmni saqlash</button></div></div></div>'
       + '<div class="info-list">'
       + (p.teacher_code ? '<div class="info-item"><small>O\'qituvchi ID</small><strong>' + esc(p.teacher_code) + '</strong></div>' : '')
       + (p.student_code ? '<div class="info-item"><small>O\'quvchi ID</small><strong>' + esc(p.student_code) + '</strong></div>' : '')
@@ -1030,7 +1140,7 @@
       + (p.group_name ? '<div class="info-item"><small>Guruh</small><strong>' + esc(p.group_name) + '</strong></div>' : '')
       + (p.teacher_name ? '<div class="info-item"><small>O\'qituvchi</small><strong>' + esc(p.teacher_name) + '</strong></div>' : '')
       + (p.phone ? '<div class="info-item"><small>Telefon</small><strong>' + esc(p.phone) + '</strong></div>' : '')
-      + '<div class="info-item"><small>Ro\'yxatdan o\'tgan</small><strong>' + esc((p.created_at || '').slice(0, 10)) + '</strong></div>'
+      + '<div class="info-item"><small>Ro\'yxatdan o\'tgan</small><strong>' + esc(E.fmtTimestamp(p.created_at).slice(0, 10)) + '</strong></div>'
       + '</div></section>'
       + '<section class="panel cyan-edge"><h3>' + icon('pencil') + ' Ma\'lumotlarni tahrirlash</h3>'
       + '<p class="panel-subtitle">Faqat o\'zingizga ruxsat etilgan maydonlar</p>'
@@ -1053,25 +1163,56 @@
       + '</section></div>';
 
     var avatar = root.querySelector('#profileAvatar');
-    drawAvatar(avatar, p.full_name, user);
+    var version = p.avatar_version;
+    var busy = false;
+    var remove = root.querySelector('#avatarRemove');
+    var migrate = root.querySelector('#avatarMigrate');
+    function redraw() {
+      drawAvatar(avatar, p.full_name, version);
+      remove.hidden = !version;
+      migrate.hidden = !!version || !oldAvatar(user);
+      var input = avatar.querySelector('#avatarInput');
+      input.disabled = busy;
+      remove.disabled = migrate.disabled = busy;
+      input.onchange = function () { if (input.files && input.files[0]) saveAvatar(input.files[0]); };
+      refresh();
+    }
+    async function saveAvatar(file) {
+      if (busy) return;
+      busy = true; redraw();
+      try {
+        var payload = await encodeAvatar(file);
+        var result = await E.api('/api/profile/avatar', { method: 'PUT', body: payload });
+        if (!result) return;
+        version = result.avatar_version;
+        try { localStorage.removeItem(avatarKey(user)); } catch (_) {}
+        await E.loadMe();
+        E.toast('Profil rasmi serverda saqlandi');
+      } catch (err) { E.toast(err.message || 'Rasmni saqlab bo\'lmadi.', true); }
+      finally { busy = false; redraw(); }
+    }
+    remove.onclick = async function () {
+      if (busy || !confirm('Profil rasmini olib tashlaysizmi?')) return;
+      busy = true; redraw();
+      try {
+        var result = await E.api('/api/profile/avatar', { method: 'DELETE' });
+        if (!result) return;
+        version = null;
+        try { localStorage.removeItem(avatarKey(user)); } catch (_) {}
+        await E.loadMe();
+        E.toast('Profil rasmi olib tashlandi');
+      } catch (err) { E.toast(err.message, true); }
+      finally { busy = false; redraw(); }
+    };
+    migrate.onclick = async function () {
+      var legacy = oldAvatar(user);
+      if (!legacy || busy) return;
+      try { await saveAvatar(await (await fetch(legacy)).blob()); }
+      catch (err) { E.toast('Eski rasmni o\'qib bo\'lmadi.', true); }
+    };
+    redraw();
 
-    root.addEventListener('change', function (e) {
-      var file = e.target.files && e.target.files[0];
-      if (!file) return;
-      if (file.size > 1024 * 1024) return E.toast('Rasm 1 MB dan kichik bo\'lishi kerak.', true);
-      var reader = new FileReader();
-      reader.onload = function () {
-        try {
-          localStorage.setItem(avatarKey(user), reader.result);
-          drawAvatar(avatar, p.full_name, user);
-          E.loadMe();
-          E.toast('Profil rasmi saqlandi');
-        } catch (err) { E.toast('Rasmni saqlab bo\'lmadi.', true); }
-      };
-      reader.readAsDataURL(file);
-    });
-
-    root.addEventListener('submit', async function (e) {
+    root.onsubmit = async function (e) {
       if (e.target.id !== 'profileForm') return;
       e.preventDefault();
       var box = root.querySelector('#profileError');
@@ -1089,7 +1230,7 @@
         await E.loadMe();
         profilePage();
       } catch (err) { showError(box, errText(err)); }
-    });
+    };
 
     refresh();
   }
@@ -1117,8 +1258,8 @@
         + '<p class="panel-subtitle">Joriy parolni tasdiqlab, yangi parol o\'rnating</p>'
         + '<form id="passwordForm"><div class="form-grid one-col">'
         + '<div class="field"><label for="curPass">Joriy parol</label><input id="curPass" type="password" required autocomplete="current-password"></div>'
-        + '<div class="field"><label for="newPass">Yangi parol</label><input id="newPass" type="password" required minlength="4" autocomplete="new-password"></div>'
-        + '<div class="field"><label for="confirmPass">Yangi parolni tasdiqlang</label><input id="confirmPass" type="password" required minlength="4" autocomplete="new-password"></div>'
+        + '<div class="field"><label for="newPass">Yangi parol</label><input id="newPass" type="password" required minlength="8" autocomplete="new-password"></div>'
+        + '<div class="field"><label for="confirmPass">Yangi parolni tasdiqlang</label><input id="confirmPass" type="password" required minlength="8" autocomplete="new-password"></div>'
         + '</div>' + errorBox('passwordError')
         + '<div class="form-actions"><button type="submit" class="btn">' + icon('shield-check') + ' Parolni yangilash</button></div>'
         + '</form></section></div>';
@@ -1162,7 +1303,8 @@
           },
         });
         e.target.reset();
-        E.toast('Parol muvaffaqiyatli o\'zgartirildi');
+        E.toast('Parol o\'zgartirildi. Qayta tizimga kiring.');
+        setTimeout(function () { window.location.href = '/'; }, 900);
       } catch (err) { showError(box, errText(err)); }
     });
 
@@ -1184,6 +1326,10 @@
     'parent-grades': parentGrades,
     'profile': profilePage,
     'settings': settingsPage,
+    'feat-homework': function () { return window.ELITE_FEATURES['feat-homework'](); },
+    'feat-tests': function () { return window.ELITE_FEATURES['feat-tests'](); },
+    'feat-messages': function () { return window.ELITE_FEATURES['feat-messages'](); },
+    'feat-rating': function () { return window.ELITE_FEATURES['feat-rating'](); },
   };
 
   function init() {
@@ -1191,7 +1337,7 @@
     var handler = PAGES[page];
     if (!handler) return;
     handler().catch(function (err) {
-      root.innerHTML = '<section class="panel"><div class="empty-note">' + errText(err) + '</div></section>';
+      root.innerHTML = '<section class="panel"><div class="empty-note">' + esc(errText(err)) + '</div></section>';
       console.error(err);
     });
   }

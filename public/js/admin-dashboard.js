@@ -13,9 +13,7 @@
   }
 
   function formatDate(value) {
-    var parts = String(value || '').slice(0, 10).split('-');
-    if (parts.length !== 3) return '-';
-    return parts[2] + '.' + parts[1] + '.' + parts[0];
+    return window.ELITE.fmtDate(window.ELITE.fmtTimestamp(value));
   }
 
   async function api(url) {

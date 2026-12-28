@@ -16,3 +16,21 @@ backups/
 npm-debug.log*
 .DS_Store
 .vscode/
+
+# Yuklangan shaxsiy fayllar va eksportlar
+uploads/
+public/uploads/
+files/
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.csv
+*.zip
+*.rar
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp

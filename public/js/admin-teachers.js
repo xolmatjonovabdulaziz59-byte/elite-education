@@ -75,7 +75,7 @@
     submitBtn.innerHTML = '<i data-lucide="check"></i> Saqlash';
     if (window.lucide) window.lucide.createIcons();
     cancelBtn.style.display = 'inline-block';
-    document.getElementById('tch-pass').placeholder = "Yangi parol (ixtiyoriy)";
+    document.getElementById('tch-pass').placeholder = "Yangi parol (ixtiyoriy, faqat kerak bo'lsa)";
     form.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
@@ -87,26 +87,13 @@
     });
   }
 
-  function passwordCell(item) {
-    var hasPassword = !!item.password;
-    var title = hasPassword
-      ? "Parolni ko'rsatish"
-      : 'Bu hisob uchun parol saqlanmagan (tahrirlashda yangi parol kiriting)';
-    return '<td><div class="password-cell">'
-      + '<span class="password-value">••••••••</span>'
-      + '<button type="button" class="password-eye" data-action="toggle-password" data-id="' + item.id + '" data-visible="false"'
-      + (hasPassword ? '' : ' disabled') + ' aria-label="' + title + '" title="' + title + '">'
-      + '<i data-lucide="eye"></i></button>'
-      + '</div></td>';
-  }
-
   function render() {
     var list = filteredTeachers();
     tbody.innerHTML = '';
     if (!list.length) {
       var trEmpty = document.createElement('tr');
       trEmpty.className = 'no-results-row';
-      trEmpty.innerHTML = '<td colspan="9">Ma\'lumot topilmadi</td>';
+      trEmpty.innerHTML = '<td colspan="8">Ma\'lumot topilmadi</td>';
       tbody.appendChild(trEmpty);
       return;
     }
@@ -118,16 +105,17 @@
         + '<td>' + escapeHtml((item.first_name || '') + ' ' + (item.last_name || '')) + '</td>'
         + '<td>' + escapeHtml(item.phone || '') + '</td>'
         + '<td>' + escapeHtml(item.teacher_code || '') + '</td>'
-        + passwordCell(item)
         + '<td>' + escapeHtml(String(item.students_count || 0)) + '</td>'
         + '<td>' + escapeHtml(formatMoney(item.salary)) + '</td>'
         + '<td><span class="paid">' + escapeHtml(item.status || 'Faol') + '</span></td>'
         + '<td><div class="actions">'
         +   '<button type="button" class="edit-btn" data-action="edit" data-id="' + item.id + '" aria-label="Tahrirlash" title="Tahrirlash"><i data-lucide="pencil"></i></button>'
+        +   '<button type="button" class="reset-password-btn" data-action="reset-password" data-id="' + item.id + '" aria-label="Parolni yangilash" title="Parolni yangilash"><i data-lucide="key-round"></i> Parolni yangilash</button>'
         +   '<button type="button" class="delete-btn" data-action="delete" data-id="' + item.id + '" aria-label="O\'chirish" title="O\'chirish"><i data-lucide="trash-2"></i></button>'
         + '</div></td>';
       tbody.appendChild(tr);
     });
+    if (window.lucide) window.lucide.createIcons();
   }
 
   async function loadStats() {
@@ -175,13 +163,16 @@
 
     setLoading(true);
     try {
-      if (editingId) {
-        await api('/api/admin/teachers/' + editingId, { method: 'PUT', body: JSON.stringify(payload) });
-      } else {
-        await api('/api/admin/teachers', { method: 'POST', body: JSON.stringify(payload) });
-      }
+      var res = editingId
+        ? await api('/api/admin/teachers/' + editingId, { method: 'PUT', body: JSON.stringify(payload) })
+        : await api('/api/admin/teachers', { method: 'POST', body: JSON.stringify(payload) });
+      document.getElementById('tch-pass').value = '';
       await Promise.all([loadTeachers(), loadStats()]);
       resetForm();
+      if (res && res.password) {
+        window.ELITE.showOneTimePassword(res.password, 'Yangi o\'qituvchi paroli',
+          'Parol faqat bir marta ko\'rsatiladi. Yopgach, uni qayta ko\'rib bo\'lmaydi. O\'qituvchiga yetkazib qo\'ying.');
+      }
     } catch (err) {
       showError(err.message || 'Saqlashda xatolik.');
     } finally {
@@ -196,29 +187,23 @@
     var item = teachers.find(function (t) { return Number(t.id) === id; });
     if (!item) return;
 
-    if (btn.getAttribute('data-action') === 'toggle-password') {
-      var visible = btn.getAttribute('data-visible') === 'true';
-      var valueEl = btn.closest('.password-cell').querySelector('.password-value');
-      if (visible) {
-        valueEl.textContent = '••••••••';
-        valueEl.classList.remove('missing');
-        btn.innerHTML = '<i data-lucide="eye"></i>';
-        btn.setAttribute('aria-label', "Parolni ko'rsatish");
-        btn.setAttribute('title', "Parolni ko'rsatish");
-      } else {
-        valueEl.textContent = item.password || 'Saqlanmagan';
-        valueEl.classList.toggle('missing', !item.password);
-        btn.innerHTML = '<i data-lucide="eye-off"></i>';
-        btn.setAttribute('aria-label', 'Parolni yashirish');
-        btn.setAttribute('title', 'Parolni yashirish');
-      }
-      btn.setAttribute('data-visible', visible ? 'false' : 'true');
-      if (window.lucide) window.lucide.createIcons();
+    if (btn.getAttribute('data-action') === 'edit') {
+      fillForm(item);
       return;
     }
 
-    if (btn.getAttribute('data-action') === 'edit') {
-      fillForm(item);
+    if (btn.getAttribute('data-action') === 'reset-password') {
+      var subject = ((item.first_name || '') + ' ' + (item.last_name || '')).trim() || item.teacher_code;
+      window.ELITE.askNewPassword(subject, async function (password) {
+        var res = await api('/api/admin/teachers/' + id + '/password', {
+          method: 'POST',
+          body: JSON.stringify({ password: password }),
+        });
+        if (res && res.password) {
+          window.ELITE.showOneTimePassword(res.password, 'Yangi parol saqlandi',
+            'Eski parol va barcha eski sessiyalar bekor qilindi. Bu parol faqat bir marta ko\'rsatiladi.');
+        }
+      });
       return;
     }
 
@@ -239,17 +224,16 @@
   cancelBtn.addEventListener('click', resetForm);
 
   exportBtn.addEventListener('click', function () {
-    // Ekrandagi jadval tartibi va raqamlash bilan bir xil
+    // Parollar eksport qilinmaydi
     var list = filteredTeachers();
-    var quote = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
-    var lines = [['No', 'Ism-familiya', 'Telefon', 'ID (login)', 'Parol', "O'quvchilar soni", 'Oylik maosh', 'Holati'].map(quote).join(';')];
+    var quote = window.ELITE.csvCell;
+    var lines = [['No', 'Ism-familiya', 'Telefon', 'ID (login)', "O'quvchilar soni", 'Oylik maosh', 'Holati'].map(quote).join(';')];
     list.forEach(function (item, index) {
       var cols = [
         String(index + 1),
         ((item.first_name || '') + ' ' + (item.last_name || '')).trim(),
         item.phone || '',
         item.teacher_code || '',
-        item.password || '',
         String(item.students_count || 0),
         String(item.salary || 0),
         item.status || 'Faol'

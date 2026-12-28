@@ -1,8 +1,9 @@
 const { DatabaseSync } = require('node:sqlite');
-const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const SSE = require('./sse-hub');
 
 const dataDir = path.join(__dirname, 'data');
 if (!fs.existsSync(dataDir)) {
@@ -11,32 +12,6 @@ if (!fs.existsSync(dataDir)) {
 
 const dbPath = process.env.ELITE_DB_PATH || path.join(dataDir, 'elite.db');
 const db = new DatabaseSync(dbPath);
-
-const passwordKey = crypto
-  .createHash('sha256')
-  .update(process.env.ELITE_PASSWORD_KEY || process.env.SESSION_SECRET || 'elite-education-secret-change-me')
-  .digest();
-
-function encryptPlainPassword(password) {
-  if (!password) return '';
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', passwordKey, iv);
-  const encrypted = Buffer.concat([cipher.update(String(password), 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return [iv.toString('base64'), tag.toString('base64'), encrypted.toString('base64')].join(':');
-}
-
-function decryptPlainPassword(enc) {
-  if (!enc) return '';
-  try {
-    const [iv, tag, data] = String(enc).split(':');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', passwordKey, Buffer.from(iv, 'base64'));
-    decipher.setAuthTag(Buffer.from(tag, 'base64'));
-    return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
-  }
-}
 
 function initDb() {
   db.exec(`
@@ -49,7 +24,7 @@ function initDb() {
       username TEXT NOT NULL UNIQUE,
       full_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
-      plain_password_enc TEXT,
+      auth_version INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -75,14 +50,18 @@ function initDb() {
       student_code TEXT NOT NULL UNIQUE,
       group_name TEXT NOT NULL DEFAULT '',
       teacher_name TEXT NOT NULL DEFAULT '',
+      teacher_id INTEGER,
+      teacher_review INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     );
   `);
 
-  // Eski bazada role CHECK ga 'parent' qo'shish (ma'lumotlar saqlanadi)
+  // Eski bazada role CHECK ga 'parent' qo'shish va plain_password_enc ni xavfsiz olib tashlash
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   const usersTable = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
-  if (usersTable && usersTable.sql && usersTable.sql.indexOf("'parent'") === -1) {
+  const needsParentRole = usersTable && usersTable.sql && usersTable.sql.indexOf("'parent'") === -1;
+  if (needsParentRole || userCols.includes('plain_password_enc') || !userCols.includes('auth_version')) {
     db.exec('PRAGMA foreign_keys = OFF');
     db.exec(`
       CREATE TABLE users_migrated (
@@ -91,28 +70,74 @@ function initDb() {
         username TEXT NOT NULL UNIQUE,
         full_name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        plain_password_enc TEXT,
+        auth_version INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
-      INSERT INTO users_migrated (id, role, username, full_name, password_hash, plain_password_enc, created_at)
-      SELECT id, role, username, full_name, password_hash, plain_password_enc, created_at FROM users;
+      INSERT INTO users_migrated (id, role, username, full_name, password_hash, auth_version, created_at)
+      SELECT id, role, username, full_name, password_hash,
+             ${userCols.includes('auth_version') ? 'COALESCE(auth_version, 0)' : '0'},
+             created_at
+      FROM users;
       DROP TABLE users;
       ALTER TABLE users_migrated RENAME TO users;
     `);
     db.exec('PRAGMA foreign_keys = ON');
+    if (userCols.includes('plain_password_enc')) {
+      console.log('[db] plain_password_enc ustuni xavfsiz olib tashlandi (password_hash saqlandi).');
+    }
+  }
+
+  // O'quvchilarga yagona teacher_id va noaniq bog'lanish belgisini qo'shish
+  const studentCols = db.prepare('PRAGMA table_info(students)').all().map((c) => c.name);
+  let needsLinkBackfill = false;
+  if (!studentCols.includes('teacher_id')) {
+    db.exec('ALTER TABLE students ADD COLUMN teacher_id INTEGER');
+    needsLinkBackfill = true;
+  }
+  if (!studentCols.includes('teacher_review')) {
+    db.exec('ALTER TABLE students ADD COLUMN teacher_review INTEGER NOT NULL DEFAULT 0');
+    needsLinkBackfill = true;
+  }
+  if (needsLinkBackfill) {
+    // Faqat bir marta: ism-familiya bo'yicha noyob moslikni ID ga o'tkazish,
+    // 0 yoki bir nechta moslik bo'lsa admin tasdiqlashi uchun belgilash
+    const rows = db.prepare('SELECT id, teacher_name FROM students WHERE teacher_id IS NULL AND teacher_review = 0').all();
+    const teachers = db.prepare("SELECT id, TRIM(first_name || ' ' || last_name) AS full_name FROM teachers").all();
+    const byName = new Map();
+    teachers.forEach((t) => {
+      if (!t.full_name) return;
+      if (!byName.has(t.full_name)) byName.set(t.full_name, []);
+      byName.get(t.full_name).push(t.id);
+    });
+    db.exec('BEGIN');
+    try {
+      rows.forEach((s) => {
+        const matches = byName.get(String(s.teacher_name || '').trim()) || [];
+        if (matches.length === 1) {
+          db.prepare('UPDATE students SET teacher_id = ?, teacher_review = 0 WHERE id = ?').run(matches[0], s.id);
+        } else {
+          db.prepare('UPDATE students SET teacher_id = NULL, teacher_review = 1 WHERE id = ?').run(s.id);
+        }
+      });
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
   if (!admin) {
-    const adminPassword = process.env.ELITE_ADMIN_PASSWORD || (process.env.RENDER ? '' : 'admin123');
-    if (!adminPassword || (process.env.RENDER && adminPassword.length < 12)) {
-      throw new Error('Set ELITE_ADMIN_PASSWORD (at least 12 characters) for hosted deployment.');
+    // Boshlang'ich admin paroli faqat muhit o'zgaruvchisidan olinadi; zaif standart parol yo'q
+    const adminPassword = String(process.env.ELITE_ADMIN_PASSWORD || '');
+    if (adminPassword.length < 12 || Buffer.byteLength(adminPassword, 'utf8') > 72 || /^(?:admin123|replace-with-strong-initial-admin-password|password1234|changeme1234)$/i.test(adminPassword)) {
+      throw new Error("ELITE_ADMIN_PASSWORD muhit o'zgaruvchisida belgilanishi shart (kamida 12 belgi, zaif standart parollar taqiqlanadi).");
     }
     const passwordHash = bcrypt.hashSync(adminPassword, 10);
     db.prepare(`
-      INSERT INTO users (role, username, full_name, password_hash, plain_password_enc)
-      VALUES ('admin', 'admin01', 'Administrator', ?, ?)
-    `).run(passwordHash, encryptPlainPassword(adminPassword));
+      INSERT INTO users (role, username, full_name, password_hash)
+      VALUES ('admin', 'admin01', 'Administrator', ?)
+    `).run(passwordHash);
     console.log('[db] Initial admin created: admin01');
   }
 }
@@ -135,24 +160,38 @@ function getUserByUsername(username) {
 }
 
 function getUserById(id) {
-  return db.prepare('SELECT id, role, username, full_name, created_at FROM users WHERE id = ?').get(id);
+  return db.prepare('SELECT id, role, username, full_name, auth_version, created_at FROM users WHERE id = ?').get(id);
+}
+
+function getAuthVersion(userId) {
+  const row = db.prepare('SELECT auth_version FROM users WHERE id = ?').get(userId);
+  return row ? Number(row.auth_version) : null;
+}
+
+function bumpAuthVersion(userId) {
+  db.prepare('UPDATE users SET auth_version = COALESCE(auth_version, 0) + 1 WHERE id = ?').run(userId);
+  SSE.closeUserConnections(userId, 'auth-version-changed');
+}
+
+// Eski hisobsiz yozuvga hisob yaratilganda zaif standart parol ishlatilmaydi
+function randomPassword() {
+  return crypto.randomBytes(12).toString('base64url');
 }
 
 function createUser({ role, username, fullName, password }) {
-  const passwordHash = bcrypt.hashSync(password, 10);
-  const plainEnc = encryptPlainPassword(password);
-  const stmt = db.prepare(`
-    INSERT INTO users (role, username, full_name, password_hash, plain_password_enc)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-  const result = stmt.run(role, username, fullName, passwordHash, plainEnc);
+  const passwordHash = bcrypt.hashSync(String(password), 10);
+  const result = db.prepare(`
+    INSERT INTO users (role, username, full_name, password_hash)
+    VALUES (?, ?, ?, ?)
+  `).run(role, username, fullName, passwordHash);
   return result.lastInsertRowid;
 }
 
 function updateUserPassword(userId, password) {
-  const passwordHash = bcrypt.hashSync(password, 10);
-  db.prepare('UPDATE users SET password_hash = ?, plain_password_enc = ? WHERE id = ?')
-    .run(passwordHash, encryptPlainPassword(password), userId);
+  const passwordHash = bcrypt.hashSync(String(password), 10);
+  db.prepare('UPDATE users SET password_hash = ?, auth_version = COALESCE(auth_version, 0) + 1 WHERE id = ?')
+    .run(passwordHash, userId);
+  SSE.closeUserConnections(userId, 'auth-version-changed');
 }
 
 function updateUserName(userId, fullName, username) {
@@ -163,33 +202,37 @@ function deleteUser(userId) {
   db.prepare('DELETE FROM users WHERE id = ?').run(userId);
 }
 
+function teacherFullNameById(teacherId) {
+  if (!teacherId) return '';
+  const row = db.prepare("SELECT TRIM(first_name || ' ' || last_name) AS full_name FROM teachers WHERE id = ?").get(Number(teacherId));
+  return row ? row.full_name : '';
+}
+
 function listTeachers() {
   return db.prepare(`
-    SELECT t.*, u.username, u.plain_password_enc
+    SELECT t.*, u.username
     FROM teachers t
     LEFT JOIN users u ON u.id = t.user_id
     ORDER BY t.id DESC
-  `).all().map((row) => ({ ...row, password: decryptPlainPassword(row.plain_password_enc) }));
+  `).all();
 }
 
 function getTeacherById(id) {
-  const row = db.prepare(`
-    SELECT t.*, u.username, u.plain_password_enc
+  return db.prepare(`
+    SELECT t.*, u.username
     FROM teachers t
     LEFT JOIN users u ON u.id = t.user_id
     WHERE t.id = ?
   `).get(id);
-  return row ? { ...row, password: decryptPlainPassword(row.plain_password_enc) } : undefined;
 }
 
 function getTeacherByUserId(userId) {
-  const row = db.prepare(`
-    SELECT t.*, u.username, u.full_name, u.plain_password_enc
+  return db.prepare(`
+    SELECT t.*, u.username, u.full_name
     FROM teachers t
     LEFT JOIN users u ON u.id = t.user_id
     WHERE t.user_id = ?
   `).get(userId);
-  return row ? { ...row, password: decryptPlainPassword(row.plain_password_enc) } : undefined;
 }
 
 function createTeacher(data) {
@@ -232,7 +275,7 @@ function updateTeacher(id, data) {
         role: 'teacher',
         username: data.teacher_code,
         fullName,
-        password: data.password || 'teacher123',
+        password: data.password || randomPassword(),
       });
       existing.user_id = Number(userId);
     }
@@ -253,11 +296,6 @@ function updateTeacher(id, data) {
       id
     );
 
-    const oldFullName = `${existing.first_name} ${existing.last_name}`.trim();
-    if (oldFullName && oldFullName !== fullName) {
-      db.prepare('UPDATE students SET teacher_name = ? WHERE teacher_name = ?').run(fullName, oldFullName);
-    }
-
     return getTeacherById(id);
   });
 }
@@ -266,9 +304,9 @@ function deleteTeacher(id) {
   return withTransaction(() => {
     const existing = getTeacherById(id);
     if (!existing) return false;
-    const fullName = `${existing.first_name} ${existing.last_name}`.trim();
+    // ID bog'lanishi uziladi: hech bir o'qituvchi bu o'quvchilarga ruxsat olmaydi
+    db.prepare('UPDATE students SET teacher_id = NULL, teacher_review = 1 WHERE teacher_id = ?').run(id);
     db.prepare('DELETE FROM teachers WHERE id = ?').run(id);
-    if (fullName) db.prepare("UPDATE students SET teacher_name = '' WHERE teacher_name = ?").run(fullName);
     if (existing.user_id) deleteUser(existing.user_id);
     return true;
   });
@@ -276,31 +314,29 @@ function deleteTeacher(id) {
 
 function listStudents() {
   return db.prepare(`
-    SELECT s.*, u.username, u.plain_password_enc
+    SELECT s.*, u.username
     FROM students s
     LEFT JOIN users u ON u.id = s.user_id
     ORDER BY s.id DESC
-  `).all().map((row) => ({ ...row, password: decryptPlainPassword(row.plain_password_enc) }));
+  `).all();
 }
 
 function getStudentById(id) {
-  const row = db.prepare(`
-    SELECT s.*, u.username, u.plain_password_enc
+  return db.prepare(`
+    SELECT s.*, u.username
     FROM students s
     LEFT JOIN users u ON u.id = s.user_id
     WHERE s.id = ?
   `).get(id);
-  return row ? { ...row, password: decryptPlainPassword(row.plain_password_enc) } : undefined;
 }
 
 function getStudentByUserId(userId) {
-  const row = db.prepare(`
-    SELECT s.*, u.username, u.full_name, u.plain_password_enc
+  return db.prepare(`
+    SELECT s.*, u.username, u.full_name
     FROM students s
     LEFT JOIN users u ON u.id = s.user_id
     WHERE s.user_id = ?
   `).get(userId);
-  return row ? { ...row, password: decryptPlainPassword(row.plain_password_enc) } : undefined;
 }
 
 // O'quvchi group_name maydonini guruhlar jadvali bilan sinxronlash
@@ -318,6 +354,8 @@ function syncStudentGroup(studentId, groupName) {
 
 function createStudent(data) {
   return withTransaction(() => {
+    const teacherId = Number(data.teacher_id) || null;
+    const teacherName = teacherFullNameById(teacherId);
     const fullName = `${data.first_name} ${data.last_name}`.trim();
     const userId = createUser({
       role: 'student',
@@ -326,15 +364,16 @@ function createStudent(data) {
       password: data.password,
     });
     const info = db.prepare(`
-      INSERT INTO students (user_id, first_name, last_name, student_code, group_name, teacher_name)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO students (user_id, first_name, last_name, student_code, group_name, teacher_name, teacher_id, teacher_review)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0)
     `).run(
       userId,
       data.first_name,
       data.last_name,
       data.student_code,
       data.group_name || '',
-      data.teacher_name || ''
+      teacherName,
+      teacherId
     );
     const studentId = Number(info.lastInsertRowid);
     syncStudentGroup(studentId, data.group_name || '');
@@ -346,6 +385,8 @@ function updateStudent(id, data) {
   return withTransaction(() => {
     const existing = getStudentById(id);
     if (!existing) return null;
+    const teacherId = Number(data.teacher_id) || null;
+    const teacherName = teacherFullNameById(teacherId);
     const fullName = `${data.first_name} ${data.last_name}`.trim();
 
     if (existing.user_id) {
@@ -356,21 +397,22 @@ function updateStudent(id, data) {
         role: 'student',
         username: data.student_code,
         fullName,
-        password: data.password || 'student123',
+        password: data.password || randomPassword(),
       });
       existing.user_id = Number(userId);
     }
 
     db.prepare(`
       UPDATE students
-      SET first_name = ?, last_name = ?, student_code = ?, group_name = ?, teacher_name = ?, user_id = ?
+      SET first_name = ?, last_name = ?, student_code = ?, group_name = ?, teacher_name = ?, teacher_id = ?, teacher_review = 0, user_id = ?
       WHERE id = ?
     `).run(
       data.first_name,
       data.last_name,
       data.student_code,
       data.group_name || '',
-      data.teacher_name !== undefined ? data.teacher_name : (existing.teacher_name || ''),
+      teacherName,
+      teacherId,
       existing.user_id,
       id
     );
@@ -421,10 +463,13 @@ function getStudentTrend(days) {
     cumulativeByDay.push({ day: row.day, total: running });
   });
 
-  var today = new Date();
+  var base = require('./date-utils').today();
+  var by = Number(base.slice(0, 4));
+  var bm = Number(base.slice(5, 7));
+  var bd = Number(base.slice(8, 10));
   var result = [];
   for (var i = count - 1; i >= 0; i--) {
-    var d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - i));
+    var d = new Date(Date.UTC(by, bm - 1, bd - i));
     var key = d.toISOString().slice(0, 10);
     var total = 0;
     cumulativeByDay.forEach(function (item) {
@@ -445,13 +490,13 @@ function getRecentStudents(limit) {
   `).all(count);
 }
 
-function getStudentsByTeacherName(teacherName) {
+function getStudentsByTeacherId(teacherId) {
   return db.prepare(`
-    SELECT id, first_name, last_name, student_code, group_name, teacher_name, created_at
+    SELECT id, first_name, last_name, student_code, group_name, teacher_name, teacher_id, teacher_review, created_at
     FROM students
-    WHERE teacher_name = ?
+    WHERE teacher_id = ? AND teacher_review = 0
     ORDER BY id DESC
-  `).all(teacherName);
+  `).all(Number(teacherId));
 }
 
 module.exports = {
@@ -460,12 +505,13 @@ module.exports = {
   withTransaction,
   getUserByUsername,
   getUserById,
+  getAuthVersion,
+  bumpAuthVersion,
   createUser,
-  encryptPlainPassword,
-  decryptPlainPassword,
   updateUserPassword,
   updateUserName,
   deleteUser,
+  teacherFullNameById,
   listTeachers,
   getTeacherById,
   getTeacherByUserId,
@@ -481,5 +527,5 @@ module.exports = {
   getStats,
   getStudentTrend,
   getRecentStudents,
-  getStudentsByTeacherName,
+  getStudentsByTeacherId,
 };

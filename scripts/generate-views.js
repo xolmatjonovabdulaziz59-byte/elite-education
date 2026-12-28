@@ -12,6 +12,10 @@ const MENUS = {
     ['Guruhlar', '/admin/groups', 'users-round'],
     ['Dars jadvali', '/admin/schedule', 'calendar-days'],
     ['Natijalar', '/admin/results', 'bar-chart-3'],
+    ['Vazifalar', '/admin/homework', 'clipboard-list'],
+    ['Testlar', '/admin/tests', 'file-check-2'],
+    ['Reyting', '/admin/rating', 'trophy'],
+    ['Xabarlar', '/admin/messages', 'message-square'],
     ['Ota-onalar', '/admin/parents', 'users'],
     ["To'lovlar", '/admin/payments', 'wallet'],
     ['Profil', '/admin/profile', 'user-round'],
@@ -22,6 +26,10 @@ const MENUS = {
     ['Davomat', '/teacher/attendance', 'clipboard-check'],
     ['Baholar', '/teacher/grades', 'star'],
     ['Dars jadvali', '/teacher/schedule', 'calendar-days'],
+    ['Vazifalar', '/teacher/homework', 'clipboard-list'],
+    ['Testlar', '/teacher/tests', 'file-check-2'],
+    ['Xabarlar', '/teacher/messages', 'message-square'],
+    ['Reyting', '/teacher/rating', 'trophy'],
     ['Profil', '/teacher/profile', 'user-round'],
     ['Sozlamalar', '/teacher/settings', 'settings'],
   ],
@@ -31,6 +39,9 @@ const MENUS = {
     ['Davomatim', '/student/attendance', 'clipboard-check'],
     ['Dars jadvali', '/student/schedule', 'calendar-days'],
     ["To'lovlarim", '/student/payments', 'wallet'],
+    ['Vazifalar', '/student/homework', 'clipboard-list'],
+    ['Testlar', '/student/tests', 'file-check-2'],
+    ['Reyting', '/student/rating', 'trophy'],
     ['Profil', '/student/profile', 'user-round'],
     ['Sozlamalar', '/student/settings', 'settings'],
   ],
@@ -40,6 +51,10 @@ const MENUS = {
     ['Davomat', '/parent/attendance', 'clipboard-check'],
     ['Dars jadvali', '/parent/schedule', 'calendar-days'],
     ["To'lovlar", '/parent/payments', 'wallet'],
+    ['Vazifalar', '/parent/homework', 'clipboard-list'],
+    ['Testlar', '/parent/tests', 'file-check-2'],
+    ['Xabarlar', '/parent/messages', 'message-square'],
+    ['Reyting', '/parent/rating', 'trophy'],
     ['Profil', '/parent/profile', 'user-round'],
     ['Sozlamalar', '/parent/settings', 'settings'],
   ],
@@ -142,7 +157,7 @@ ${navHtml(role, active)}
     <script src="/js/lucide.min.js"></script>
     <script src="/js/premium-ui.js"></script>
     <script src="/js/app-core.js"></script>
-${extraScripts || '    <script src="/js/pages.js"></script>\n    <script src="/js/password-toggle.js"></script>'}
+${extraScripts || '    <script src="/js/pages.js"></script>\n    <script src="/js/password-toggle.js"></script>\n    <script src="/js/features.js"></script>'}
 </body>
 </html>
 `;
@@ -178,6 +193,22 @@ const PAGES = [
   { role: 'parent', file: 'parent-payments.html', title: "To'lovlar", subtitle: "Farzandingizning to'lovlari va qarzdorligi", active: '/parent/payments', pageKey: 'view-payments' },
   { role: 'parent', file: 'parent-profile.html', title: 'Profil', subtitle: "Shaxsiy ma'lumotlar va biriktirilgan farzandlar", active: '/parent/profile', pageKey: 'profile' },
   { role: 'parent', file: 'parent-settings.html', title: 'Sozlamalar', subtitle: 'Parol xavfsizligi, mavzu va bildirishnomalar', active: '/parent/settings', pageKey: 'settings' },
+  // Yangi funksiyalar
+  { role: 'admin', file: 'admin-homework.html', title: 'Vazifalar', subtitle: "Barcha guruhlar bo'yicha uyga vazifalar va topshiriqlar", active: '/admin/homework', pageKey: 'feat-homework' },
+  { role: 'admin', file: 'admin-tests.html', title: 'Testlar', subtitle: "Barcha testlar va umumiy natijalar", active: '/admin/tests', pageKey: 'feat-tests' },
+  { role: 'admin', file: 'admin-rating.html', title: 'Reyting', subtitle: "Guruhlar bo'yicha reyting va yutuqlar", active: '/admin/rating', pageKey: 'feat-rating' },
+  { role: 'admin', file: 'admin-messages.html', title: 'Xabarlar', subtitle: "O'qituvchilar va ota-onalar xabarlari", active: '/admin/messages', pageKey: 'feat-messages' },
+  { role: 'teacher', file: 'teacher-homework.html', title: 'Vazifalar', subtitle: "O'z guruhlaringizga vazifa bering va javoblarni tekshiring", active: '/teacher/homework', pageKey: 'feat-homework' },
+  { role: 'teacher', file: 'teacher-tests.html', title: 'Testlar', subtitle: "Test tuzing, vaqt va ball belgilang, natijalarni ko'ring", active: '/teacher/tests', pageKey: 'feat-tests' },
+  { role: 'teacher', file: 'teacher-messages.html', title: 'Xabarlar', subtitle: "Biriktirilgan o'quvchilarning ota-onalari bilan yozishmalar", active: '/teacher/messages', pageKey: 'feat-messages' },
+  { role: 'teacher', file: 'teacher-rating.html', title: 'Reyting', subtitle: "Guruh ichidagi reyting va yutuqlar", active: '/teacher/rating', pageKey: 'feat-rating' },
+  { role: 'student', file: 'student-homework.html', title: 'Vazifalar', subtitle: "Vazifalarni ko'ring, javob yozing yoki fayl yuklang", active: '/student/homework', pageKey: 'feat-homework' },
+  { role: 'student', file: 'student-tests.html', title: 'Testlar', subtitle: "Test ishlang, taymerni kuzating va natijani oling", active: '/student/tests', pageKey: 'feat-tests' },
+  { role: 'student', file: 'student-rating.html', title: 'Reyting', subtitle: "O'z o'rningiz, ballaringiz va yutuqlaringiz", active: '/student/rating', pageKey: 'feat-rating' },
+  { role: 'parent', file: 'parent-homework.html', title: 'Vazifalar', subtitle: "Farzandingizning vazifa holatini kuzating", active: '/parent/homework', pageKey: 'feat-homework' },
+  { role: 'parent', file: 'parent-tests.html', title: 'Testlar', subtitle: "Farzandingizning test natijalari", active: '/parent/tests', pageKey: 'feat-tests' },
+  { role: 'parent', file: 'parent-messages.html', title: 'Xabarlar', subtitle: "Farzandingiz o'qituvchisi bilan shaxsiy yozishmalar", active: '/parent/messages', pageKey: 'feat-messages' },
+  { role: 'parent', file: 'parent-rating.html', title: 'Reyting', subtitle: "Farzandingizning o'rni, ballari va yutuqlari", active: '/parent/rating', pageKey: 'feat-rating' },
 ];
 
 for (const p of PAGES) {
@@ -186,11 +217,11 @@ for (const p of PAGES) {
 
 // Mavjud 5 ta view ga yangi menyu va app-core qo'shish (asosiy tarkib o'zgarishsiz)
 const EXISTING = [
-  { file: 'admin-dashboard.html', role: 'admin', active: '/admin', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-dashboard.js"></script>' },
-  { file: 'admin-students.html', role: 'admin', active: '/admin/students', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-students.js"></script>\n    <script src="/js/password-toggle.js"></script>' },
-  { file: 'admin-teachers.html', role: 'admin', active: '/admin/teachers', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-teachers.js"></script>\n    <script src="/js/password-toggle.js"></script>' },
-  { file: 'teacher-panel.html', role: 'teacher', active: '/teacher', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/teacher-panel.js"></script>' },
-  { file: 'student-panel.html', role: 'student', active: '/student', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/student-panel.js"></script>' },
+  { file: 'admin-dashboard.html', role: 'admin', active: '/admin', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-dashboard.js"></script>\n    <script src="/js/features.js"></script>' },
+  { file: 'admin-students.html', role: 'admin', active: '/admin/students', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-students.js"></script>\n    <script src="/js/password-toggle.js"></script>\n    <script src="/js/features.js"></script>' },
+  { file: 'admin-teachers.html', role: 'admin', active: '/admin/teachers', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/admin-teachers.js"></script>\n    <script src="/js/password-toggle.js"></script>\n    <script src="/js/features.js"></script>' },
+  { file: 'teacher-panel.html', role: 'teacher', active: '/teacher', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/teacher-panel.js"></script>\n    <script src="/js/features.js"></script>' },
+  { file: 'student-panel.html', role: 'student', active: '/student', scripts: '    <script src="/js/app-core.js"></script>\n    <script src="/js/student-panel.js"></script>\n    <script src="/js/features.js"></script>' },
 ];
 
 for (const e of EXISTING) {

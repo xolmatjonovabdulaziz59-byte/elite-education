@@ -3,6 +3,7 @@ const {
   getTeacherStudentIds,
   canTeacherAccessStudent,
   canParentAccessStudent,
+  accessibleGroupIds,
   getStudentSummary,
   listAttendance,
   upsertAttendance,
@@ -33,24 +34,18 @@ const {
   changePassword,
 } = require('./db-extended');
 const { db } = require('./db');
+const { onGradeCreated, onAttendanceUpserted, onScheduleChanged, onPaymentChanged } = require('./features-db');
+const {
+  isValidCalendarDate: validDate,
+  isValidYearMonth: validMonth,
+  dateError,
+  monthError,
+  checkDate,
+  today,
+  currentMonth,
+} = require('./date-utils');
 
 const DAYS = ["Yakshanba", "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba"];
-
-function validDate(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
-}
-
-function validMonth(value) {
-  return /^\d{4}-\d{2}$/.test(String(value || ''));
-}
-
-function today() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function currentMonth() {
-  return today().slice(0, 7);
-}
 
 function reqUser(req) {
   return req.session.user;
@@ -64,7 +59,7 @@ function registerExtendedRoutes(app, deps) {
     try {
       const profile = getProfile(reqUser(req).role, reqUser(req).id);
       if (!profile) return res.status(404).json({ error: 'Profil topilmadi.' });
-      res.json({ profile, days: DAYS });
+      res.json({ profile: { ...profile, avatar_version: require('./avatar-db').avatarVersion(reqUser(req).id) }, days: DAYS });
     } catch (err) {
       handleDbError(res, err, 'Profilni olishda xatolik.');
     }
@@ -84,7 +79,10 @@ function registerExtendedRoutes(app, deps) {
       const profile = updateProfile(user.role, user.id, b);
       if (!profile) return res.status(404).json({ error: 'Profil topilmadi.' });
       const fresh = require('./db').getUserById(user.id);
-      if (fresh) req.session.user = { id: fresh.id, role: fresh.role, username: fresh.username, full_name: fresh.full_name };
+      if (fresh) req.session.user = Object.assign({}, req.session.user, {
+        username: fresh.username,
+        full_name: fresh.full_name,
+      });
       res.json({ ok: true, profile });
     } catch (err) {
       handleDbError(res, err, 'Profilni yangilashda xatolik.');
@@ -112,8 +110,8 @@ function registerExtendedRoutes(app, deps) {
     if (!current_password || !new_password) {
       return res.status(400).json({ error: 'Joriy va yangi parolni kiriting.' });
     }
-    if (String(new_password).length < 4) {
-      return res.status(400).json({ error: 'Yangi parol kamida 4 belgidan iborat bo\'lsin.' });
+    if (String(new_password).length < 8 || String(new_password).length > 128) {
+      return res.status(400).json({ error: 'Yangi parol kamida 8 belgidan iborat bo\'lsin.' });
     }
     if (confirm_password !== undefined && new_password !== confirm_password) {
       return res.status(400).json({ error: 'Yangi parollar mos kelmadi.' });
@@ -147,8 +145,8 @@ function registerExtendedRoutes(app, deps) {
 
   app.get('/api/attendance', requireAnyRole(['teacher', 'admin']), (req, res) => {
     try {
-      const date = req.query.date ? String(req.query.date) : '';
-      if (date && !validDate(date)) return res.status(400).json({ error: 'Sana noto\'g\'ri formatda.' });
+      const date = req.query.date !== undefined && req.query.date !== null ? String(req.query.date).trim() : '';
+      if (date && !validDate(date)) return res.status(400).json({ error: dateError(date, 'Sana', false).message });
       res.json({
         attendance: listAttendance({
           teacherUserId: reqUser(req).id,
@@ -165,17 +163,21 @@ function registerExtendedRoutes(app, deps) {
   app.post('/api/attendance', requireRole('teacher'), (req, res) => {
     const b = req.body || {};
     const status = String(b.status || '');
-    if (!b.student_id || !validDate(b.date) || !['keldi', 'kelmadi', 'kechikdi'].includes(status)) {
-      return res.status(400).json({ error: 'O\'quvchi, sana va holat (keldi/kelmadi/kechikdi) to\'g\'ri kiriting.' });
+    let date;
+    try { date = checkDate(b.date, 'Sana', true); }
+    catch (err) { return res.status(err.status || 400).json({ error: err.message }); }
+    if (!b.student_id || !['keldi', 'kelmadi', 'kechikdi'].includes(status)) {
+      return res.status(400).json({ error: 'O\'quvchi va holat (keldi/kelmadi/kechikdi) to\'g\'ri kiriting.' });
     }
     try {
       const row = upsertAttendance({
         teacherUserId: reqUser(req).id,
         studentId: Number(b.student_id),
-        date: String(b.date),
+        date,
         status,
         note: String(b.note || '').slice(0, 300),
       });
+      onAttendanceUpserted(row);
       res.json({ ok: true, attendance: row });
     } catch (err) {
       if (err.status === 403) return res.status(403).json({ error: err.message });
@@ -203,7 +205,9 @@ function registerExtendedRoutes(app, deps) {
     if (!b.student_id || !Number.isInteger(grade) || grade < 1 || grade > 5) {
       return res.status(400).json({ error: 'O\'quvchi va 1–5 oralig\'idagi bahoni kiriting.' });
     }
-    const date = validDate(b.date) ? String(b.date) : today();
+    let date;
+    try { date = checkDate(b.date, 'Sana', false, today()); }
+    catch (err) { return res.status(err.status || 400).json({ error: err.message }); }
     try {
       const row = createGrade({
         teacherUserId: reqUser(req).id,
@@ -213,6 +217,7 @@ function registerExtendedRoutes(app, deps) {
         comment: String(b.comment || '').slice(0, 500),
         date,
       });
+      onGradeCreated(row, reqUser(req).id);
       res.status(201).json({ ok: true, grade: row });
     } catch (err) {
       if (err.status === 403) return res.status(403).json({ error: err.message });
@@ -276,9 +281,12 @@ function registerExtendedRoutes(app, deps) {
         !String(b.username || '').trim() || !String(b.password || '')) {
       return res.status(400).json({ error: 'Ism, familiya, ID va parolni to\'ldiring.' });
     }
+    if (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128) {
+      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+    }
     try {
       const parent = createParent(b);
-      res.status(201).json({ ok: true, parent });
+      res.status(201).json({ ok: true, parent, password: String(b.password) });
     } catch (err) {
       handleDbError(res, err, 'Ota-onani saqlashda xatolik.');
     }
@@ -289,12 +297,33 @@ function registerExtendedRoutes(app, deps) {
     if (!String(b.first_name || '').trim() || !String(b.last_name || '').trim()) {
       return res.status(400).json({ error: 'Ism va familiyani kiriting.' });
     }
+    if (b.password !== undefined && b.password !== '' && (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128)) {
+      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+    }
     try {
       const parent = updateParent(Number(req.params.id), b);
       if (!parent) return res.status(404).json({ error: 'Ota-ona topilmadi.' });
-      res.json({ ok: true, parent });
+      const body = { ok: true, parent };
+      if (b.password) body.password = String(b.password);
+      res.json(body);
     } catch (err) {
       handleDbError(res, err, 'Ota-onani yangilashda xatolik.');
+    }
+  });
+
+  app.post('/api/admin/parents/:id/password', requireRole('admin'), (req, res) => {
+    const password = (req.body || {}).password;
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
+    }
+    try {
+      const parent = listParents().find((p) => Number(p.id) === Number(req.params.id));
+      if (!parent) return res.status(404).json({ error: 'Ota-ona topilmadi.' });
+      if (!parent.user_id) return res.status(400).json({ error: "Bu ota-onaga tizimga kirish hisobi biriktirilmagan." });
+      require('./db').updateUserPassword(parent.user_id, password);
+      res.json({ ok: true, password });
+    } catch (err) {
+      handleDbError(res, err, 'Parolni yangilashda xatolik.');
     }
   });
 
@@ -324,7 +353,9 @@ function registerExtendedRoutes(app, deps) {
   // ---------- 3-bosqich: Guruhlar va dars jadvali ----------
   app.get('/api/groups', requireAuth, (req, res) => {
     try {
-      res.json({ groups: listGroups() });
+      const ids = accessibleGroupIds(reqUser(req).role, reqUser(req).id);
+      const groups = ids === null ? listGroups() : (ids.length ? listGroups().filter((g) => ids.includes(Number(g.id))) : []);
+      res.json({ groups });
     } catch (err) {
       handleDbError(res, err, 'Guruhlarni olishda xatolik.');
     }
@@ -389,15 +420,24 @@ function registerExtendedRoutes(app, deps) {
     }
   });
 
-  app.post('/api/admin/schedule', requireRole('admin'), (req, res) => {
-    const b = req.body || {};
+  function schedulePayloadError(b) {
     const day = Number(b.day_of_week);
     if (!b.group_id || !Number.isInteger(day) || day < 1 || day > 7 ||
         !b.start_time || !b.end_time || !String(b.subject || '').trim()) {
-      return res.status(400).json({ error: 'Guruh, kuni, vaqti va fanini to\'ldiring.' });
+      return "Guruh, dars kuni, boshlanish va tugash vaqti (HH:MM) hamda fanini to'ldiring.";
     }
+    return null;
+  }
+
+  app.post('/api/admin/schedule', requireRole('admin'), (req, res) => {
+    const b = req.body || {};
+    const payloadError = schedulePayloadError(b);
+    if (payloadError) return res.status(400).json({ error: payloadError });
     try {
-      res.status(201).json({ ok: true, lesson: createSchedule(b) });
+      // Vaqt tartibi va guruh/o'qituvchi/xona to'qnashuvlari db-extended.js da tekshiriladi
+      const lesson = createSchedule(b);
+      onScheduleChanged('create', lesson, b.subject);
+      res.status(201).json({ ok: true, lesson });
     } catch (err) {
       handleDbError(res, err, 'Darsni saqlashda xatolik.');
     }
@@ -405,14 +445,13 @@ function registerExtendedRoutes(app, deps) {
 
   app.put('/api/admin/schedule/:id', requireRole('admin'), (req, res) => {
     const b = req.body || {};
-    const day = Number(b.day_of_week);
-    if (!b.group_id || !Number.isInteger(day) || day < 1 || day > 7 ||
-        !b.start_time || !b.end_time || !String(b.subject || '').trim()) {
-      return res.status(400).json({ error: 'Guruh, kuni, vaqti va fanini to\'ldiring.' });
-    }
+    const payloadError = schedulePayloadError(b);
+    if (payloadError) return res.status(400).json({ error: payloadError });
     try {
+      // Tahrirlashda o'sha darsning o'zi to'qnashuv hisoblanmaydi
       const lesson = updateSchedule(Number(req.params.id), b);
       if (!lesson) return res.status(404).json({ error: 'Dars topilmadi.' });
+      onScheduleChanged('update', lesson, b.subject);
       res.json({ ok: true, lesson });
     } catch (err) {
       handleDbError(res, err, 'Darsni yangilashda xatolik.');
@@ -421,8 +460,10 @@ function registerExtendedRoutes(app, deps) {
 
   app.delete('/api/admin/schedule/:id', requireRole('admin'), (req, res) => {
     try {
+      const old = db.prepare('SELECT * FROM schedule WHERE id = ?').get(Number(req.params.id));
       const ok = deleteSchedule(Number(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Dars topilmadi.' });
+      if (old) onScheduleChanged('delete', old, old.subject);
       res.json({ ok: true });
     } catch (err) {
       handleDbError(res, err, 'Darsni o\'chirishda xatolik.');
@@ -438,28 +479,55 @@ function registerExtendedRoutes(app, deps) {
     }
   });
 
+  function paymentIdempotencyKey(req, res) {
+    const raw = req.get('Idempotency-Key');
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const key = String(raw).trim();
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key)) {
+      res.status(400).json({ error: "So'rov kaliti (Idempotency-Key) noto'g'ri formatda." });
+      return undefined;
+    }
+    return key;
+  }
+
   app.post('/api/admin/payments', requireRole('admin'), (req, res) => {
+    const key = paymentIdempotencyKey(req, res);
+    if (key === undefined) return;
     const b = req.body || {};
-    const month = b.month || currentMonth();
-    if (!b.student_id || !validMonth(month) || b.amount === undefined || b.amount === '') {
-      return res.status(400).json({ error: "O'quvchi, oy (YYYY-MM) va summani kiriting." });
+    // Faqat month umuman yuborilmaganida joriy oy qo'llanadi; 0, false, '' kabi qiymatlar xato hisoblanadi
+    const month = b.month === undefined ? currentMonth() : b.month;
+    if (!validMonth(month)) {
+      return res.status(400).json({ error: monthError(month, 'Oy').message });
+    }
+    if (!b.student_id || b.amount === undefined || b.amount === null) {
+      return res.status(400).json({ error: "O'quvchi va oylik miqdorni to'g'ri son sifatida kiriting." });
     }
     try {
-      res.json({ ok: true, payment: upsertPayment({ ...b, month }) });
+      // Summalar va kesishuvsiz qo'shimcha to'lovlar db-extended.js da tranzaksiya ichida tekshiriladi
+      const result = upsertPayment({ ...b, month }, key);
+      if (!result.replayed) {
+        onPaymentChanged(result.payment, Number(result.payment.amount || 0) > Number(result.payment.paid_amount || 0));
+      }
+      res.json({ ok: true, payment: result.payment, replayed: result.replayed });
     } catch (err) {
       handleDbError(res, err, "To'lovni saqlashda xatolik.");
     }
   });
 
   app.post('/api/admin/payments/:id/pay', requireRole('admin'), (req, res) => {
-    const amount = Number((req.body || {}).amount);
-    if (!amount || amount <= 0) {
-      return res.status(400).json({ error: "To'lov summasi noto'g'ri." });
+    const key = paymentIdempotencyKey(req, res);
+    if (key === undefined) return;
+    const b = req.body || {};
+    if (b.amount === undefined || b.amount === null) {
+      return res.status(400).json({ error: "Qo'shimcha to'lov summasini to'g'ri son sifatida kiriting." });
     }
     try {
-      const payment = addPayment(Number(req.params.id), amount, (req.body || {}).note);
-      if (!payment) return res.status(404).json({ error: "To'lov yozuvi topilmadi." });
-      res.json({ ok: true, payment });
+      const result = addPayment(Number(req.params.id), b.amount, b.note, key);
+      if (!result) return res.status(404).json({ error: "To'lov yozuvi topilmadi." });
+      if (!result.replayed) {
+        onPaymentChanged(result.payment, Number(result.payment.amount || 0) > Number(result.payment.paid_amount || 0));
+      }
+      res.json({ ok: true, payment: result.payment, replayed: result.replayed });
     } catch (err) {
       handleDbError(res, err, "To'lovni qo'shishda xatolik.");
     }

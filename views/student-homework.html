@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vazifalar | Elite Education</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body data-role="student">
+
+    <button type="button" class="menu-toggle" aria-label="Menyuni ochish" aria-expanded="false">
+        <i data-lucide="menu"></i>
+    </button>
+    <div class="sidebar-backdrop"></div>
+
+    <div class="dashboard">
+
+        <aside class="sidebar">
+            <button type="button" class="sidebar-close" aria-label="Menyuni yopish">
+                <i data-lucide="x"></i>
+            </button>
+            <div class="admin-logo">
+                <div class="logo-mark"><i data-lucide="graduation-cap"></i></div>
+                <div>
+                    <h2>ELITE</h2>
+                    <span>EDUCATION</span>
+                </div>
+            </div>
+
+            <div class="admin-profile">
+                <div class="profile-icon">O'</div>
+                <div>
+                    <h4 id="sidebarName">O'quvchi</h4>
+                    <p>O'quvchi paneli</p>
+                </div>
+            </div>
+
+            <nav>
+                <a href="/student"><i data-lucide="layout-dashboard"></i> Boshqaruv paneli</a>
+                <a href="/student/grades"><i data-lucide="star"></i> Baholarim</a>
+                <a href="/student/attendance"><i data-lucide="clipboard-check"></i> Davomatim</a>
+                <a href="/student/schedule"><i data-lucide="calendar-days"></i> Dars jadvali</a>
+                <a href="/student/payments"><i data-lucide="wallet"></i> To'lovlarim</a>
+                <a href="/student/homework" class="active"><i data-lucide="clipboard-list"></i> Vazifalar</a>
+                <a href="/student/tests"><i data-lucide="file-check-2"></i> Testlar</a>
+                <a href="/student/rating"><i data-lucide="trophy"></i> Reyting</a>
+                <a href="/student/profile"><i data-lucide="user-round"></i> Profil</a>
+                <a href="/student/settings"><i data-lucide="settings"></i> Sozlamalar</a>
+            </nav>
+
+            <a href="#" class="logout" id="logoutBtn"><i data-lucide="log-out"></i> Chiqish</a>
+        </aside>
+
+        <main class="main-content" data-page="feat-homework">
+
+            <header class="admin-header">
+                <div>
+                    <h2>Vazifalar</h2>
+                    <p>Vazifalarni ko'ring, javob yozing yoki fayl yuklang</p>
+                </div>
+
+                <div class="topbar-actions">
+                    <div class="topbar-search">
+                        <i data-lucide="search"></i>
+                        <input id="topbarSearch" type="search" placeholder="Qidirish..." aria-label="Qidirish">
+                    </div>
+
+                    <div class="notifications-wrap">
+                        <button type="button" class="icon-btn" id="notificationBtn" aria-label="Bildirishnomalar" aria-expanded="false">
+                            <i data-lucide="bell"></i>
+                        </button>
+                        <div class="notifications-menu" id="notificationsMenu">
+                            <h4>Bildirishnomalar</h4>
+                            <p>Hozircha yangi bildirishnoma yo'q.</p>
+                        </div>
+                    </div>
+
+                    <div class="topbar-profile">
+                        <div class="profile-icon">O'</div>
+                        <div>
+                            <strong id="currentUserLabel">O'quvchi</strong>
+                            <small>O'quvchi</small>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <div id="pageRoot"></div>
+
+        </main>
+
+    </div>
+
+    <script src="/js/lucide.min.js"></script>
+    <script src="/js/premium-ui.js"></script>
+    <script src="/js/app-core.js"></script>
+    <script src="/js/pages.js"></script>
+    <script src="/js/password-toggle.js"></script>
+    <script src="/js/features.js"></script>
+</body>
+</html>
