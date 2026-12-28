@@ -355,12 +355,57 @@
     return close;
   }
 
+  // Print a separate copy. Chromium's print dialog can return before the
+  // preview is rendered, so never restore the masked preview in a finally block.
+  var activeCredentialPrint = null;
+  function clearCredentialPrint() {
+    if (activeCredentialPrint) activeCredentialPrint();
+  }
+  async function printCredentialCards(source, passwords, bulk, button) {
+    clearCredentialPrint();
+    var sheet = document.createElement('div');
+    sheet.className = 'credential-print-sheet';
+    sheet.setAttribute('aria-hidden', 'true');
+    var copy = source.cloneNode(true);
+    sheet.appendChild(copy);
+    var secrets = Array.from(sheet.querySelectorAll('.credential-secret'));
+    if (secrets.length !== passwords.length || passwords.some(function(p){return !p;})) {
+      toast("Kartochka paroli olinmadi.",true);return;
+    }
+    secrets.forEach(function(el,i){el.textContent=passwords[i];});
+    sheet.querySelectorAll('.credential-eye').forEach(function(el){el.remove();});
+    // Do not reveal credentials in the normal page. This copy is displayed in print media only.
+    document.body.appendChild(sheet);
+    document.body.classList.add('printing-credential');
+    if(bulk)document.body.classList.add('printing-bulk-credentials');
+    button.disabled=true;
+    function cleanup(){
+      window.removeEventListener('afterprint',cleanup);
+      secrets.forEach(function(el){el.textContent='';});
+      sheet.remove();
+      document.body.classList.remove('printing-credential','printing-bulk-credentials');
+      if(button.isConnected)button.disabled=false;
+      if(activeCredentialPrint===cleanup)activeCredentialPrint=null;
+    }
+    activeCredentialPrint=cleanup;
+    window.addEventListener('afterprint',cleanup,{once:true});
+    try {
+      await Promise.all(Array.from(sheet.querySelectorAll('img')).map(function(img){return img.decode();}));
+      if(activeCredentialPrint!==cleanup)return;
+      // Print preview consumes the copy after print() returns on some browsers.
+      window.print();
+    } catch(e) {
+      cleanup();
+      toast("Chop etishda xatolik. Qayta urinib ko'ring.",true);
+    }
+  }
+
   // Admin-only card loaded on demand, never included in list or CSV.
   async function openAccessCard(role, id, reveal) {
     try {
       var card = await api('/api/admin/access-card/' + encodeURIComponent(role) + '/' + encodeURIComponent(id));
       if(!card) return;
-      var old=document.querySelector('.credential-backdrop'); if(old) old.remove();
+      document.querySelector('.credential-backdrop .credential-close')?.click();
       var overlay=document.createElement('div'); overlay.className='otp-backdrop credential-backdrop'; overlay.setAttribute('role','dialog'); overlay.setAttribute('aria-modal','true');
       overlay.innerHTML='<div class="otp-modal credential-modal"><div class="otp-head"><i data-lucide="id-card"></i><h3>Kirish kartochkasi</h3></div>'+
         '<div class="credential-card"><div class="credential-logo">ELITE <span>EDUCATION</span></div><div class="credential-role"></div><h3 class="credential-name"></h3><img class="credential-qr" alt="Saytga kirish QR-kodi"><div class="credential-site"></div><div class="credential-line"><strong>ID:</strong> <span class="credential-login"></span></div><div class="credential-line"><strong>Parol:</strong> <span class="credential-secret">••••••••••••</span> <button type="button" class="credential-eye" title="Parolni ko‘rsatish/yashirish" aria-label="Parolni ko‘rsatish/yashirish"><i data-lucide="eye"></i></button></div></div>'+
@@ -374,7 +419,7 @@
       $('.credential-qr').src=card.qr;
       var shown=false,secret=card.password||'';
       function setShown(v){shown=v;$('.credential-secret').textContent=v?secret:'••••••••••••';$('.credential-eye').innerHTML='<i data-lucide="'+(v?'eye-off':'eye')+'"></i>';icons();}
-      function close(){secret='';$('.credential-secret').textContent='';document.removeEventListener('keydown',onKey);overlay.remove();}
+      function close(){clearCredentialPrint();secret='';card.password='';$('.credential-secret').textContent='';document.removeEventListener('keydown',onKey);overlay.remove();}
       function onKey(e){if(e.key==='Escape')close();}
       $('.credential-close').addEventListener('click',close);
       overlay.addEventListener('click',function(e){if(e.target===overlay)close();});
@@ -387,8 +432,7 @@
         $('.credential-notice').textContent='Kartochkani faqat hisob egasiga bering. QR-kod faqat sayt manzilini ochadi.';
         $('.credential-eye').addEventListener('click',function(){setShown(!shown);});
         $('.credential-print').addEventListener('click',function(){
-          var before=shown;setShown(true);document.body.classList.add('printing-credential');
-          try{window.print();}finally{document.body.classList.remove('printing-credential');setShown(before);}
+          printCredentialCards($('.credential-card'),[secret],false,$('.credential-print'));
         });
         setShown(!!reveal);
       }
@@ -468,16 +512,13 @@
         el.querySelector('.credential-secret').textContent='•'.repeat(c.password.length);
         pages.lastElementChild.appendChild(el);nodes.push(el);
       });
-      function mask(){nodes.forEach(function(el,index){el.querySelector('.credential-secret').textContent='•'.repeat(cards[index].password.length);});}
-      function close(){document.removeEventListener('keydown',onKey);cards.forEach(function(c){c.password='';});cards.length=0;nodes.length=0;overlay.remove();}
+      function close(){clearCredentialPrint();document.removeEventListener('keydown',onKey);cards.forEach(function(c){c.password='';});cards.length=0;nodes.length=0;overlay.remove();}
       function onKey(e){if(e.key==='Escape')close();}
       overlay.querySelector('.credential-close').addEventListener('click',close);
       overlay.addEventListener('click',function(e){if(e.target===overlay)close();});
       document.addEventListener('keydown',onKey);
       button.addEventListener('click',function(){
-        nodes.forEach(function(el,index){el.querySelector('.credential-secret').textContent=cards[index].password;});
-        document.body.classList.add('printing-credential','printing-bulk-credentials');
-        try{window.print();}finally{document.body.classList.remove('printing-credential','printing-bulk-credentials');mask();}
+        printCredentialCards(pages,cards.map(function(c){return c.password;}),true,button);
       });
       icons();overlay.querySelector('.credential-close').focus();
       try{await Promise.all(nodes.map(function(el){return el.querySelector('img').decode();}));if(overlay.isConnected)button.disabled=false;}

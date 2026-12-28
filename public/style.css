@@ -2948,13 +2948,12 @@ textarea:focus {
 .credential-login,.credential-secret{font:600 14px monospace;}
 .credential-eye{background:none;border:none;color:#6125cc;cursor:pointer;display:inline-flex;align-items:center;}
 .credential-eye .lucide{width:18px;height:18px;}
+.credential-print-sheet{display:none!important;}
 @media print{
   @page{size:A4;margin:15mm;}
-  body.printing-credential>*:not(.credential-backdrop){display:none!important;}
+  body.printing-credential>*:not(.credential-print-sheet){display:none!important;}
   body.printing-credential{background:#fff!important;color:#000!important;}
-  body.printing-credential .credential-backdrop{position:static!important;background:#fff!important;padding:0!important;display:block!important;}
-  body.printing-credential .credential-modal{width:auto!important;padding:0!important;background:none!important;border:0!important;box-shadow:none!important;max-height:none!important;overflow:visible!important;}
-  body.printing-credential .credential-modal>*:not(.credential-card){display:none!important;}
+  body.printing-credential>.credential-print-sheet{display:block!important;position:static!important;background:#fff!important;padding:0!important;}
   body.printing-credential .credential-card{width:85mm;max-width:85mm;margin:0;box-sizing:border-box;box-shadow:none;border:1px solid #222;break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact;}
   body.printing-credential .credential-eye{display:none!important;}
 }
@@ -2969,8 +2968,7 @@ textarea:focus {
 .credential-bulk-page .credential-card{width:100%;max-width:none;margin:0;box-sizing:border-box;}
 @media(max-width:620px){.credential-bulk-page{grid-template-columns:1fr;}}
 @media print{
-  body.printing-bulk-credentials .credential-bulk-modal{max-width:none!important;animation:none!important;}
-  body.printing-bulk-credentials .credential-bulk-modal>.credential-bulk-pages{display:block!important;}
+  body.printing-bulk-credentials .credential-print-sheet>.credential-bulk-pages{display:block!important;}
   body.printing-bulk-credentials .credential-bulk-page{display:grid!important;grid-template-columns:85mm 85mm!important;gap:4mm!important;justify-content:center;margin:0!important;break-after:page;}
   body.printing-bulk-credentials .credential-bulk-page:last-child{break-after:auto;}
   body.printing-bulk-credentials .credential-bulk-page .credential-card{height:80mm;width:85mm!important;padding:3mm!important;border-radius:3mm;display:flex;flex-direction:column;align-items:stretch;overflow:hidden;}

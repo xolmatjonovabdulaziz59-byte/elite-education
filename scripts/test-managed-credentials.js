@@ -16,6 +16,59 @@ async function ev(t,expression){let x=await call('Runtime.evaluate',{expression,
 async function initChrome(){prof=fs.mkdtempSync(path.join(os.tmpdir(),'elite-avatar-audit-'));chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-sync','--user-data-dir='+prof,'about:blank'],{stdio:'ignore',windowsHide:true});let lines=await until(()=>{let p=path.join(prof,'DevToolsActivePort');return fs.existsSync(p)&&fs.readFileSync(p,'utf8').trim().split(/\r?\n/)});ws=new WebSocket('ws://127.0.0.1:'+lines[0]+lines[1]);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});ws.onmessage=e=>{let m=JSON.parse(e.data),x=pending.get(m.id);if(x){pending.delete(m.id);clearTimeout(x.t);m.error?x.reject(Error(m.error.message)):x.resolve(m.result)}}}
 
 async function tab(c,route){let{browserContextId}=await call('Target.createBrowserContext');let{targetId}=await call('Target.createTarget',{url:'about:blank',browserContextId});let{sessionId:t}=await call('Target.attachToTarget',{targetId,flatten:true});await call('Page.enable',{},t);await call('Network.enable',{},t);await call('Runtime.enable',{},t);await call('Network.setCookie',{name:c.split('=')[0],value:c.slice(c.indexOf('=')+1),url:base},t);await call('Page.navigate',{url:base+route},t);await until(()=>ev(t,"Boolean(window.ELITE?.me) && document.body.innerText.length > 10"));return{t,browserContextId}}
+
+// Read Chromium's generated PDF text streams using the embedded ToUnicode font maps.
+// Used only on our synthetic print fixtures; no production passwords or files are opened.
+function renderedPdfText(pdf){
+ const raw=Buffer.from(pdf.data,'base64').toString('latin1'),objects=new Map();
+ for(const m of raw.matchAll(/(?:^|\n)(\d+) 0 obj\s*([\s\S]*?)\nendobj/g))objects.set(Number(m[1]),m[2]);
+ function stream(obj){
+   const m=obj?.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);if(!m)return '';
+   const buf=Buffer.from(m[1],'latin1');
+   return obj.includes('/FlateDecode')?require('node:zlib').inflateSync(buf).toString('latin1'):buf.toString('latin1');
+ }
+ function unicode(s){return (s.match(/.{4}/g)||[]).map(x=>String.fromCharCode(parseInt(x,16))).join('');}
+ const fonts=new Map();
+ for(const obj of objects.values())for(const m of obj.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)){
+   const font=objects.get(Number(m[2])),ref=font?.match(/\/ToUnicode\s+(\d+)\s+0\s+R/);if(!ref)continue;
+   const cmap=stream(objects.get(Number(ref[1]))),map=new Map();
+   for(const b of cmap.matchAll(/beginbfchar([\s\S]*?)endbfchar/g))for(const x of b[1].matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>/gi))map.set(parseInt(x[1],16),unicode(x[2]));
+   for(const b of cmap.matchAll(/beginbfrange([\s\S]*?)endbfrange/g))for(const x of b[1].matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>\s*(?:<([0-9a-f]+)>|\[([^\]]+)\])/gi)){
+     const start=parseInt(x[1],16),end=parseInt(x[2],16);
+     if(x[3]){const base=parseInt(x[3],16);for(let i=start;i<=end;i++)map.set(i,String.fromCodePoint(base+i-start));}
+     else {const arr=Array.from(x[4].matchAll(/<([0-9a-f]+)>/gi),y=>unicode(y[1]));for(let i=start;i<=end;i++)map.set(i,arr[i-start]||'');}
+   }
+   fonts.set(m[1],map);
+ }
+ let result='';
+ for(const obj of objects.values()){
+   let data;try{data=stream(obj)}catch{continue;}if(!data.includes(' Tf')||!data.includes('BT'))continue;
+   let font;
+   for(const m of data.matchAll(/\/(F\d+)\s+[-\d.]+\s+Tf|<([0-9a-f]+)>\s*Tj|\[([^\]]+)\]\s*TJ/gi)){
+     if(m[1]){font=fonts.get(m[1]);continue;}
+     const codes=m[2]?[m[2]]:Array.from(m[3].matchAll(/<([0-9a-f]+)>/gi),x=>x[1]);
+     if(font)for(const hex of codes)for(const glyph of hex.match(/.{4}/g)||[])result+=font.get(parseInt(glyph,16))||'';
+   }
+ }
+ return result;
+}
+async function printFixture(t,selector,expectedCards,expectedPages,label){
+ await ev(t,"window.printCalls=0; window.print=()=>{window.printCalls++};document.querySelector("+JSON.stringify(selector)+").click()");
+ await until(()=>ev(t,"window.printCalls===1"));
+ // print() has already returned, but asynchronous preview still requires the exact passwords.
+ const observed=await ev(t,"JSON.stringify(Array.from(document.querySelectorAll('.credential-print-sheet .credential-card')).map(x=>({username:x.querySelector('.credential-login').textContent,password:x.querySelector('.credential-secret').textContent})).sort((a,b)=>a.username.localeCompare(b.username)))");
+ ck(observed===JSON.stringify(expectedCards.slice().sort((a,b)=>a.username.localeCompare(b.username))),label+' exact passwords retained after print() returns');
+ ck(await ev(t,"getComputedStyle(document.querySelector('.credential-print-sheet')).display==='none' && Array.from(document.querySelectorAll('.credential-backdrop .credential-secret')).every(x=>!/[A-Za-z0-9]/.test(x.textContent))"),label+' normal preview remains masked');
+ const pdf=await call('Page.printToPDF',{preferCSSPageSize:true,printBackground:true},t);
+ const pageCount=(Buffer.from(pdf.data,'base64').toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length;
+ ck(pageCount===expectedPages,label+' rendered PDF page count',String(pageCount));
+ const printed=renderedPdfText(pdf);
+ ck(expectedCards.every(c=>printed.includes(c.username)&&printed.includes(c.password)),label+' exact login and password present in PDF text');
+ // Chromium fires afterprint; explicitly dispatch as cancellation lifecycle fallback in this synthetic test.
+ await ev(t,"window.dispatchEvent(new Event('afterprint'))");
+ ck(await ev(t,"!document.querySelector('.credential-print-sheet')&&!document.body.classList.contains('printing-credential') && !document.querySelector("+JSON.stringify(selector)+").disabled"),label+' temporary print data removed after preview');
+}
+
 async function main(){
  await boot();let A=await login('admin'),T=await login('teacher4'),S=await login('student3'),P=await login('parent3');
  const records=[],passes=new Set(),names=new Set();
@@ -76,7 +129,7 @@ async function main(){
    ck(await ev(t,"document.querySelector('.credential-secret').textContent === "+JSON.stringify(expected)),role+' eye shows correct password');
    ck(await ev(t,"document.querySelector('.credential-login').textContent === "+JSON.stringify(rec.username)),role+' card ID correct');
    ck(await ev(t,"document.querySelector('.credential-eye').click();document.querySelector('.credential-secret').textContent.includes('•')"),role+' eye hides');
-   ck(await ev(t,"window.print=()=>{window.printCheck=document.body.classList.contains('printing-credential')&&document.querySelector('.credential-secret').textContent=== "+JSON.stringify(expected)+"};document.querySelector('.credential-print').click();window.printCheck===true"),role+' print uses correct unmasked card');
+   await printFixture(t,'.credential-print',[{username:rec.username,password:expected}],1,role+' single print');
 
    await ev(t,"document.querySelector('.credential-close').click()");
    const selected=records.filter(x=>x.role===role).slice(0,2);
@@ -90,8 +143,7 @@ async function main(){
    await ev(t,"document.querySelector('.bulk-card-print').click()");
    await until(()=>ev(t,"!!document.querySelector('.credential-bulk-print')&&!document.querySelector('.credential-bulk-print').disabled"),30000);
    ck(await ev(t,"document.querySelectorAll('.credential-bulk-page .credential-card').length===2 && Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).every(x=>!/[A-Za-z0-9]/.test(x.textContent))"),role+' bulk preview two masked cards');
-   ck(await ev(t,"window.print=()=>{window.bulkPrintCheck=document.body.classList.contains('printing-bulk-credentials')&&JSON.stringify(Array.from(document.querySelectorAll('.credential-bulk-page .credential-card')).map(x=>({username:x.querySelector('.credential-login').textContent,password:x.querySelector('.credential-secret').textContent})).sort((a,b)=>a.username.localeCompare(b.username)))===JSON.stringify(("+JSON.stringify(expectedBulk)+").sort((a,b)=>a.username.localeCompare(b.username)))};document.querySelector('.credential-bulk-print').click();window.bulkPrintCheck===true"),role+' print selected credentials in one print call');
-   ck(await ev(t,"!document.body.classList.contains('printing-bulk-credentials')&&Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).every(x=>!/[A-Za-z0-9]/.test(x.textContent))"),role+' password masked again after printing');
+   await printFixture(t,'.credential-bulk-print',expectedBulk,1,role+' bulk print');
    await ev(t,"document.querySelector('.credential-close').click()");
 
 
@@ -109,10 +161,8 @@ async function main(){
      await ev(t,"document.querySelector('.bulk-card-print').click()");
      await until(()=>ev(t,"!!document.querySelector('.credential-bulk-print')&&!document.querySelector('.credential-bulk-print').disabled"),30000);
      ck(await ev(t,"document.querySelectorAll('.credential-bulk-page').length===2&&document.querySelectorAll('.credential-bulk-page .credential-card').length===7&&document.querySelector('.credential-bulk-note').textContent.includes('olinmadi')"),'seven cards on two sheets; legacy cards skipped');
-     await ev(t,"window.print=()=>{window.printedSynthetic=Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).map(x=>x.textContent)};document.querySelector('.credential-bulk-print').click();document.querySelectorAll('.credential-bulk-page .credential-secret').forEach((x,i)=>x.textContent=window.printedSynthetic[i]);document.body.classList.add('printing-credential','printing-bulk-credentials')");
-     const pdf=await call('Page.printToPDF',{preferCSSPageSize:true,printBackground:true},t);const pageCount=(Buffer.from(pdf.data,'base64').toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length;
-     ck(pageCount===2,'actual A4 print renders seven cards in two PDF pages',String(pageCount));
-     await ev(t,"document.body.classList.remove('printing-credential','printing-bulk-credentials');delete window.printedSynthetic;document.querySelector('.credential-close').click()");
+     await printFixture(t,'.credential-bulk-print',records.filter(x=>x.role==='student').map(x=>({username:x.username,password:x.id===target.id?reset.j.password:x.pass})),2,'seven student cards');
+     await ev(t,"document.querySelector('.credential-close').click()");
    }
    await call('Target.disposeBrowserContext',{browserContextId});
    const loginC=await req('/api/login',null,'POST',{role,username:rec.username,password:expected});const n=await tab(loginC.cookie,'/'+role+'/settings');
