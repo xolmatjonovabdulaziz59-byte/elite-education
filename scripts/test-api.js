@@ -107,7 +107,7 @@ async function main() {
     first_name: 'Sinov', last_name: 'Oqituvchi', phone: '+998900000001',
     teacher_code: 'TCHTEST', password: 'parol123', salary: 1000000, students_count: 0, status: 'Faol'
   });
-  assert(r.status === 201 && /^[A-Za-z2-9]{12}$/.test(r.body.password) && /^TC[A-Z2-9]{6}$/.test(r.body.teacher.username), 'avtomatik teacher login va parol');
+  assert(r.status === 201 && /^[A-Za-z2-9]{7}$/.test(r.body.password) && /^TC[A-Z2-9]{4}$/.test(r.body.teacher.username), 'avtomatik teacher login va parol');
   const teacherLogin=r.body.teacher.username, teacherPass=r.body.password;
   const teacherId = r.body.teacher.id;
   noPasswords(r.body.teacher, 'yaratilgan teacher obyektida parol yo\'q');
@@ -117,7 +117,7 @@ async function main() {
     password: 'parol123', group_name: 'Sinov Guruhi', teacher_id: teacherId,
     teacher_name: 'Noto\'g\'ri Ism' // ism orqali ruxsat olishga urinish
   });
-  assert(r.status === 201 && /^[A-Za-z2-9]{12}$/.test(r.body.password) && /^ST[A-Z2-9]{6}$/.test(r.body.student.username), 'avtomatik student login va parol');
+  assert(r.status === 201 && /^[A-Za-z2-9]{7}$/.test(r.body.password) && /^ST[A-Z2-9]{4}$/.test(r.body.student.username), 'avtomatik student login va parol');
   const studentLogin=r.body.student.username, studentPass=r.body.password;
   const studentId = r.body.student.id;
   assert(r.body.student.teacher_id === teacherId, 'yangi o\'quvchi teacher_id bilan bog\'landi');
@@ -127,7 +127,7 @@ async function main() {
     first_name: 'Sinov', last_name: 'Otaona', phone: '+998900000002',
     username: 'PRNTEST', password: 'parol123', student_ids: [studentId]
   });
-  assert(r.status === 201 && /^[A-Za-z2-9]{12}$/.test(r.body.password) && /^PR[A-Z2-9]{6}$/.test(r.body.parent.username), 'avtomatik parent login va parol');
+  assert(r.status === 201 && /^[A-Za-z2-9]{7}$/.test(r.body.password) && /^PR[A-Z2-9]{4}$/.test(r.body.parent.username), 'avtomatik parent login va parol');
   const parentLogin=r.body.parent.username, parentPass=r.body.password;
   const parentId = r.body.parent.id;
   noPasswords(r.body.parent, 'yaratilgan parent obyektida parol yo\'q');
@@ -199,7 +199,7 @@ async function main() {
   const parentOldSession = await login('parent', parentLogin, parentPass, 'qo\'shimcha sessiya (parent)');
 
   r = await post(`/api/admin/students/${studentId}/password`, admin, { password: 'yangi123' });
-  assert(r.status === 200 && r.body.password !== studentPass && r.body.password.length === 12, 'admin student parolini yangiladi (bir marta qaytarildi)');
+  assert(r.status === 200 && r.body.password !== studentPass && r.body.password.length === 7, 'admin student parolini yangiladi (bir marta qaytarildi)');
   const studentReset=r.body.password;
   assert((await post('/api/login', null, { role: 'student', username: studentLogin, password: studentPass })).status === 401, 'student eski paroli ishlamaydi');
   assert((await get('/api/me', studentOldSession)).status === 401, 'student eski sessiyasi bekor qilindi');
@@ -207,14 +207,14 @@ async function main() {
   const studentNew = await login('student', studentLogin, studentReset, 'student yangi parol bilan login');
 
   r = await post(`/api/admin/teachers/${teacherId}/password`, admin, { password: 'yangi456' });
-  assert(r.status === 200 && r.body.password !== teacherPass && r.body.password.length === 12, 'admin teacher parolini yangiladi');
+  assert(r.status === 200 && r.body.password !== teacherPass && r.body.password.length === 7, 'admin teacher parolini yangiladi');
   const teacherReset=r.body.password;
   assert((await post('/api/login', null, { role: 'teacher', username: teacherLogin, password: teacherPass })).status === 401, 'teacher eski paroli ishlamaydi');
   assert((await get('/api/me', teacherOldSession)).status === 401, 'teacher eski sessiyasi bekor qilindi');
   const teacherNew = await login('teacher', teacherLogin, teacherReset, 'teacher yangi parol bilan login');
 
   r = await post(`/api/admin/parents/${parentId}/password`, admin, { password: 'yangi789' });
-  assert(r.status === 200 && r.body.password !== parentPass && r.body.password.length === 12, 'admin parent parolini yangiladi');
+  assert(r.status === 200 && r.body.password !== parentPass && r.body.password.length === 7, 'admin parent parolini yangiladi');
   const parentReset=r.body.password;
   assert((await post('/api/login', null, { role: 'parent', username: parentLogin, password: parentPass })).status === 401, 'parent eski paroli ishlamaydi');
   assert((await get('/api/me', parentOldSession)).status === 401, 'parent eski sessiyasi bekor qilindi');

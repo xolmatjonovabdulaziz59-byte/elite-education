@@ -65,18 +65,6 @@
     return '<span class="badge ' + (STATUS_BADGES[status] || 'badge-cyan') + '">' + esc(STATUS_LABELS[status] || status || '-') + '</span>';
   }
 
-  function bindTopbarFilter() {
-    var input = document.getElementById('topbarSearch');
-    if (!input) return;
-    input.addEventListener('input', function () {
-      var q = input.value.trim().toLowerCase();
-      root.querySelectorAll('tbody tr').forEach(function (tr) {
-        if (tr.classList.contains('no-results-row')) return;
-        tr.style.display = !q || tr.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
-      });
-    });
-  }
-
   function hideError(box) { if (box) { box.style.display = 'none'; box.textContent = ''; } }
   function showError(box, msg) { if (box) { box.style.display = 'block'; box.textContent = msg; } }
   function errorBox(id) { return '<p id="' + (id || 'pageError') + '" class="error-message" aria-live="polite"></p>'; }
@@ -1324,7 +1312,7 @@
   };
 
   function init() {
-    bindTopbarFilter();
+
     var handler = PAGES[page];
     if (!handler) return;
     handler().catch(function (err) {

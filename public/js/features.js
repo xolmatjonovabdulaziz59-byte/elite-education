@@ -692,6 +692,7 @@
     var justSent = false;
     var reloading = false;
     var sending = false;
+    var threadLoadVersion = 0;
 
     function saveState() {
       try { sessionStorage.setItem(stateKey, JSON.stringify({ active: active, drafts: drafts })); } catch (err) {}
@@ -714,12 +715,11 @@
       }
     }
     async function loadThread() {
-      if (active) {
-        var r = await api('/api/messages/' + active.teacher_id + '/' + active.parent_id);
-        messages = (r && r.messages) || [];
-      } else {
-        messages = [];
-      }
+      var version = ++threadLoadVersion;
+      var selected = active ? threadKey(active) : '';
+      var r = active ? await api('/api/messages/' + active.teacher_id + '/' + active.parent_id) : null;
+      if (version !== threadLoadVersion || selected !== (active ? threadKey(active) : '')) return;
+      messages = (r && r.messages) || [];
       await refreshThreads();
       refreshMessageBadge();
     }
@@ -732,54 +732,88 @@
     }
     if (active) await loadThread();
 
+    // Keep the chat shell, composer and scroll container mounted during live updates.
+    var renderedThreadKey = null;
+    var renderedThreads = null;
+    var renderedHistory = null;
+    root.innerHTML = '<div class="chat-layout">'
+      + '<section class="panel chat-sidebar"><h3>' + icon('message-square') + ' <span>Chatlar</span></h3>'
+      + '<div id="chatThreads"></div></section>'
+      + '<section class="panel chat-main"></section></div>';
+    icons();
+    var chatLayout = root.querySelector('.chat-layout');
+    var phoneThreadOpen = Boolean(active);
+    function showPhoneThread(open) {
+      phoneThreadOpen = Boolean(open);
+      chatLayout.classList.toggle('chat-mobile-thread', phoneThreadOpen);
+      if (phoneThreadOpen && window.matchMedia('(max-width: 1023px)').matches) {
+        window.scrollTo(0, 0);
+        var history = document.getElementById('chatHistory');
+        if (history) history.scrollTop = history.scrollHeight;
+      }
+    }
+    function syncChatViewport() {
+      var viewport = window.visualViewport;
+      chatLayout.closest('main').style.setProperty('--chat-viewport-height',
+        (viewport ? viewport.height : window.innerHeight) + 'px');
+    }
+    window.addEventListener('resize', syncChatViewport);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', syncChatViewport);
+    syncChatViewport();
+    showPhoneThread(phoneThreadOpen);
+
     function draw() {
-      var prevHist = document.getElementById('chatHistory');
-      var nearBottom = !prevHist || prevHist.scrollHeight - prevHist.scrollTop - prevHist.clientHeight < 60;
-      var prevScrollTop = prevHist ? prevHist.scrollTop : 0;
-      var prevInput = document.getElementById('chatInput');
-      var focused = Boolean(prevInput && document.activeElement === prevInput);
-      var caret = focused && typeof prevInput.selectionStart === 'number' ? prevInput.selectionStart : null;
-      captureDraft();
-      saveState();
-      var draft = active ? (drafts[threadKey(active)] || '') : '';
-      root.innerHTML = '<div class="chat-layout">'
-        + '<section class="panel chat-sidebar"><h3>' + icon('message-square') + ' <span>Chatlar</span></h3>'
-        + (threads.length ? threads.map(function (t) {
-          var isActive = active && threadKey(t) === threadKey(active);
+      var key = active ? threadKey(active) : '';
+      var threadHtml = (threads.length ? threads.map(function (t) {
+          var isActive = key === threadKey(t);
           return '<button type="button" class="chat-thread' + (isActive ? ' active' : '') + '" data-thread-teacher="' + t.teacher_id + '" data-thread-parent="' + t.parent_id + '" data-thread-name="' + esc(t.other_name) + '">'
             + '<span class="chat-thread-name">' + esc(t.other_name) + (Number(t.unread) ? '<span class="menu-badge">' + t.unread + '</span>' : '') + '</span>'
             + '<small>' + esc((t.last_body || 'Xabar yo\'q').slice(0, 60)) + '</small>'
             + '<small class="muted">' + esc(fmtChatTime(t.last_at)) + '</small></button>';
-        }).join('') : '<div class="empty-note">Sizga biriktirilgan chat hali yo\'q.</div>')
-        + '</section>'
-        + '<section class="panel chat-main">'
-        + (active ? '<h3>' + icon('user-round') + ' <span>' + esc(active.other_name) + '</span>'
-            + '<small class="muted" id="chatConnStatus">' + (sseConnected ? 'Jonli ulanish' : 'Qayta ulanmoqda...') + '</small></h3>'
-          + '<div class="chat-history" id="chatHistory">' + (messages.length ? messages.map(function (m) {
+        }).join('') : '<div class="empty-note">Sizga biriktirilgan chat hali yo\'q.</div>');
+      if (threadHtml !== renderedThreads) {
+        document.getElementById('chatThreads').innerHTML = threadHtml;
+        renderedThreads = threadHtml;
+      }
+      var switched = key !== renderedThreadKey;
+      if (switched) {
+        root.querySelector('.chat-main').innerHTML = active
+          ? '<button type="button" class="chat-mobile-back" aria-label="Chatlar ro‘yxatiga qaytish">' + icon('arrow-left') + ' Chatlar</button><h3>' + icon('user-round') + ' <span id="chatOtherName">' + esc(active.other_name) + '</span>'
+            + '<small class="muted" id="chatConnStatus"></small></h3>'
+            + '<div class="chat-history" id="chatHistory"></div>'
+            + '<form id="chatForm" class="chat-form"><input id="chatInput" maxlength="2000" placeholder="Xabar yozing..." required autocomplete="off">'
+            + '<button type="submit" class="add-student">' + icon('send') + '</button></form>'
+          : '<div class="empty-note">Chatingizni tanlang.</div>';
+        renderedThreadKey = key;
+        renderedHistory = null;
+        var input = document.getElementById('chatInput');
+        if (input) input.value = drafts[key] || '';
+        icons();
+      }
+      var hist = document.getElementById('chatHistory');
+      if (hist) {
+        var nearBottom = hist.scrollHeight - hist.scrollTop - hist.clientHeight < 60;
+        var prevScrollTop = hist.scrollTop;
+        var historyHtml = (messages.length ? messages.map(function (m) {
             var mine = Number(m.sender_user_id) === Number(E.me.id);
             return '<div class="chat-bubble' + (mine ? ' mine' : '') + '">'
               + '<div>' + esc(m.body) + '</div><small>' + esc(fmtChatTime(m.created_at))
               + (mine ? (Number(m.is_read) ? ' · O\'qildi' : ' · Yuborildi') : '') + '</small></div>';
-          }).join('') : '<div class="empty-note">Yozishmani boshlang.</div>') + '</div>'
-          + '<form id="chatForm" class="chat-form"><input id="chatInput" maxlength="2000" placeholder="Xabar yozing..." required autocomplete="off">'
-          + '<button type="submit" class="add-student"' + (sending ? ' disabled' : '') + '>' + icon('send') + '</button></form>'
-          : '<div class="empty-note">Chatingizni tanlang.</div>')
-        + '</section></div>';
-      var input = document.getElementById('chatInput');
-      if (input && active) {
-        input.value = draft;
-        if (focused) {
-          input.focus();
-          if (caret !== null) { try { input.setSelectionRange(caret, caret); } catch (err) {} }
+          }).join('') : '<div class="empty-note">Yozishmani boshlang.</div>');
+        if (historyHtml !== renderedHistory) {
+          hist.innerHTML = historyHtml;
+          renderedHistory = historyHtml;
+          hist.scrollTop = switched || justSent || nearBottom ? hist.scrollHeight : prevScrollTop;
+        } else if (justSent || switched) {
+          hist.scrollTop = hist.scrollHeight;
         }
-      }
-      var hist = document.getElementById('chatHistory');
-      if (hist) {
-        if (justSent || nearBottom) hist.scrollTop = hist.scrollHeight;
-        else hist.scrollTop = prevScrollTop;
+        document.querySelector('#chatForm button[type="submit"]').disabled = sending;
+        var name = document.getElementById('chatOtherName');
+        if (name && name.textContent !== active.other_name) name.textContent = active.other_name;
       }
       justSent = false;
-      icons();
+      updateConnStatus();
+      saveState();
     }
     draw();
 
@@ -848,15 +882,21 @@
     });
 
     root.addEventListener('click', async function (e) {
+      if (e.target.closest('.chat-mobile-back')) { showPhoneThread(false); return; }
       var btn = e.target.closest('button[data-thread-teacher]');
-      if (!btn) return;
+      if (!btn || sending) return;
       captureDraft();
+      if (active && threadKey(active) === Number(btn.getAttribute('data-thread-teacher')) + '-' + Number(btn.getAttribute('data-thread-parent'))) {
+        showPhoneThread(true); return;
+      }
       active = {
         teacher_id: Number(btn.getAttribute('data-thread-teacher')),
         parent_id: Number(btn.getAttribute('data-thread-parent')),
         other_name: btn.getAttribute('data-thread-name'),
       };
-      saveState();
+      messages = [];
+      showPhoneThread(true);
+      draw();
       await loadThread();
       draw();
     });
@@ -880,9 +920,12 @@
           headers: { 'Idempotency-Key': key },
           body: { body: text, idempotency_key: key },
         });
-        drafts[threadKey(active)] = '';
         var liveInput = document.getElementById('chatInput');
-        if (liveInput) liveInput.value = '';
+        // Preserve a new draft typed while the request was pending.
+        if (liveInput && liveInput.value.trim() === text) {
+          liveInput.value = '';
+          drafts[threadKey(active)] = '';
+        }
         justSent = true;
         if (res && res.message && !res.message.duplicate) handleIncomingMessage(res.message);
         await loadThread();

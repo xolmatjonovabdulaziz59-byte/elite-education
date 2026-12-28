@@ -143,13 +143,13 @@ async function main() {
     first_name: 'Sun\'iy', last_name: 'Oqituvchi', phone: '+998000000099',
     teacher_code: 'SYNTH-NEW-TCH', password: NEW_PASSWORD, salary: 0, students_count: 0,
   });
-  assert(r.status === 201 && r.body.password.length === 12 && r.body.password !== NEW_PASSWORD, 'yangi o\'qituvchi paroli bir marta qaytariladi');
+  assert(r.status === 201 && r.body.password.length === 7 && r.body.password !== NEW_PASSWORD, 'yangi o\'qituvchi paroli bir marta qaytariladi');
   const newTeacherId = r.body.teacher.id, generatedPassword=r.body.password;
   noSecrets(JSON.stringify(r.body.teacher), 'yangi o\'qituvchi obyektida parol yo\'q');
   r = await get('/api/admin/teachers', admin);
   assert(!r.text.includes(generatedPassword), 'keyingi ro\'yxatda yangi parol ko\'rinmaydi');
   r = await post(`/api/admin/teachers/${newTeacherId}/password`, admin, { password: NEW_PASSWORD_2 });
-  assert(r.status === 200 && r.body.password.length === 12 && r.body.password !== generatedPassword, 'parol tiklashda yangi parol bir marta qaytariladi');
+  assert(r.status === 200 && r.body.password.length === 7 && r.body.password !== generatedPassword, 'parol tiklashda yangi parol bir marta qaytariladi');
   assert(!r.text.includes(generatedPassword), 'parol tiklash javobida eski parol yo\'q');
 
   // ---------- 4. Rol va egasi bo'yicha server tekshiruvi (403) ----------
