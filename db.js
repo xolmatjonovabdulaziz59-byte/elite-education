@@ -178,12 +178,13 @@ function randomPassword() {
   return crypto.randomBytes(12).toString('base64url');
 }
 
-function createUser({ role, username, fullName, password }) {
+function createUser({ role, username, fullName, password, managed = false }) {
   const passwordHash = bcrypt.hashSync(String(password), 10);
   const result = db.prepare(`
     INSERT INTO users (role, username, full_name, password_hash)
     VALUES (?, ?, ?, ?)
   `).run(role, username, fullName, passwordHash);
+  if (managed) require("./managed-credentials").saveIssued(Number(result.lastInsertRowid), String(password), username);
   return result.lastInsertRowid;
 }
 
@@ -243,6 +244,7 @@ function createTeacher(data) {
       username: data.teacher_code,
       fullName,
       password: data.password,
+      managed: data.managed === true,
     });
     const info = db.prepare(`
       INSERT INTO teachers (user_id, first_name, last_name, phone, teacher_code, salary, students_count, status)
@@ -276,6 +278,7 @@ function updateTeacher(id, data) {
         username: data.teacher_code,
         fullName,
         password: data.password || randomPassword(),
+        managed: data.managed === true,
       });
       existing.user_id = Number(userId);
     }
@@ -362,6 +365,7 @@ function createStudent(data) {
       username: data.student_code,
       fullName,
       password: data.password,
+      managed: data.managed === true,
     });
     const info = db.prepare(`
       INSERT INTO students (user_id, first_name, last_name, student_code, group_name, teacher_name, teacher_id, teacher_review)
@@ -398,6 +402,7 @@ function updateStudent(id, data) {
         username: data.student_code,
         fullName,
         password: data.password || randomPassword(),
+        managed: data.managed === true,
       });
       existing.user_id = Number(userId);
     }

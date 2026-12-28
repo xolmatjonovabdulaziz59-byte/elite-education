@@ -69,6 +69,8 @@ initDb();
 initExtendedDb();
 initFeaturesDb();
 initAvatars();
+const managedCredentials = require("./managed-credentials");
+managedCredentials.initManagedCredentials();
 
 app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: false }));
@@ -417,52 +419,35 @@ app.get('/api/admin/teachers', requireRole('admin'), (req, res) => {
 
 app.post('/api/admin/teachers', requireRole('admin'), (req, res) => {
   const b = req.body || {};
-  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'password', 'salary', 'students_count'], b);
-  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
-  if (!validPassword(b.password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'salary', 'students_count'], b);
+  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to‘ldiring." });
   try {
-    const created = createTeacher(b);
-    // Parol faqat bir marta, yaratish javobida qaytariladi
-    res.status(201).json({ ok: true, teacher: publicTeacher(getTeacherById(created.id)), password: String(b.password) });
-  } catch (err) {
-    handleDbError(res, err, "O'qituvchini saqlashda xatolik.");
-  }
+    const issued = managedCredentials.generate('teacher');
+    const created = createTeacher({...b, teacher_code:issued.username, password:issued.password, managed:true});
+    res.set('Cache-Control','no-store, private').status(201).json({ok:true,teacher:publicTeacher(getTeacherById(created.id)),password:issued.password});
+  } catch (err) { handleDbError(res,err,'Hisob yaratishda xatolik.'); }
 });
 
-app.put('/api/admin/teachers/:id', requireRole('admin'), (req, res) => {
-  const b = req.body || {};
-  const errMsg = validateRequired(['first_name', 'last_name', 'phone', 'teacher_code', 'salary', 'students_count'], b);
-  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
-  if (b.password !== undefined && b.password !== '' && !validPassword(b.password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+app.put('/api/admin/teachers/:id', requireRole('admin'), (req,res)=>{
+  const b=req.body||{};
+  if(validateRequired(['first_name', 'last_name', 'phone', 'salary', 'students_count'],b))return res.status(400).json({error:'Barcha maydonlarni to‘ldiring.'});
   try {
-    const updated = updateTeacher(Number(req.params.id), b);
-    if (!updated) return res.status(404).json({ error: "O'qituvchi topilmadi." });
-    const body = { ok: true, teacher: publicTeacher(updated) };
-    if (b.password) body.password = String(b.password);
-    res.json(body);
-  } catch (err) {
-    handleDbError(res, err, "O'qituvchini yangilashda xatolik.");
-  }
+    const existing=getTeacherById(Number(req.params.id));
+    if(!existing)return res.status(404).json({error:'Hisob topilmadi.'});
+    const issued=existing.user_id?null:managedCredentials.generate('teacher');
+    const data={...b,teacher_code:issued?issued.username:existing.teacher_code,password:issued?issued.password:undefined,managed:!!issued};
+    const updated=updateTeacher(Number(req.params.id),data);
+    res.set('Cache-Control','no-store, private').json({ok:true,teacher:publicTeacher(updated),...(issued?{password:issued.password}:{})});
+  }catch(err){handleDbError(res,err,'Hisob yangilashda xatolik.');}
 });
 
-app.post('/api/admin/teachers/:id/password', requireRole('admin'), (req, res) => {
-  const password = (req.body || {}).password;
-  if (!validPassword(password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+app.post('/api/admin/teachers/:id/password',requireRole('admin'),(req,res)=>{
   try {
-    const teacher = getTeacherById(Number(req.params.id));
-    if (!teacher) return res.status(404).json({ error: "O'qituvchi topilmadi." });
-    if (!teacher.user_id) return res.status(400).json({ error: "Bu o'qituvchiga tizimga kirish hisobi biriktirilmagan." });
-    updateUserPassword(teacher.user_id, password);
-    res.json({ ok: true, password: String(password) });
-  } catch (err) {
-    handleDbError(res, err, "Parolni yangilashda xatolik.");
-  }
+    const account=getTeacherById(Number(req.params.id));
+    if(!account||!account.user_id)return res.status(404).json({error:'Hisob topilmadi.'});
+    const password=managedCredentials.resetIssued(account.user_id);
+    res.set('Cache-Control','no-store, private').json({ok:true,password});
+  }catch(err){handleDbError(res,err,'Parol yangilashda xatolik.');}
 });
 
 app.delete('/api/admin/teachers/:id', requireRole('admin'), (req, res) => {
@@ -486,52 +471,35 @@ app.get('/api/admin/students', requireRole('admin'), (req, res) => {
 
 app.post('/api/admin/students', requireRole('admin'), (req, res) => {
   const b = req.body || {};
-  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'password', 'group_name'], b);
-  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
-  if (!validPassword(b.password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+  const errMsg = validateRequired(['first_name', 'last_name', 'group_name'], b);
+  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to‘ldiring." });
   try {
-    const created = createStudent(b);
-    // Parol faqat bir marta, yaratish javobida qaytariladi
-    res.status(201).json({ ok: true, student: publicStudent(getStudentById(created.id)), password: String(b.password) });
-  } catch (err) {
-    handleDbError(res, err, "O'quvchini saqlashda xatolik.");
-  }
+    const issued = managedCredentials.generate('student');
+    const created = createStudent({...b, student_code:issued.username, password:issued.password, managed:true});
+    res.set('Cache-Control','no-store, private').status(201).json({ok:true,student:publicStudent(getStudentById(created.id)),password:issued.password});
+  } catch (err) { handleDbError(res,err,'Hisob yaratishda xatolik.'); }
 });
 
-app.put('/api/admin/students/:id', requireRole('admin'), (req, res) => {
-  const b = req.body || {};
-  const errMsg = validateRequired(['first_name', 'last_name', 'student_code', 'group_name'], b);
-  if (errMsg) return res.status(400).json({ error: "Barcha maydonlarni to'ldiring." });
-  if (b.password !== undefined && b.password !== '' && !validPassword(b.password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+app.put('/api/admin/students/:id', requireRole('admin'), (req,res)=>{
+  const b=req.body||{};
+  if(validateRequired(['first_name', 'last_name', 'group_name'],b))return res.status(400).json({error:'Barcha maydonlarni to‘ldiring.'});
   try {
-    const updated = updateStudent(Number(req.params.id), b);
-    if (!updated) return res.status(404).json({ error: "O'quvchi topilmadi." });
-    const body = { ok: true, student: publicStudent(updated) };
-    if (b.password) body.password = String(b.password);
-    res.json(body);
-  } catch (err) {
-    handleDbError(res, err, "O'quvchini yangilashda xatolik.");
-  }
+    const existing=getStudentById(Number(req.params.id));
+    if(!existing)return res.status(404).json({error:'Hisob topilmadi.'});
+    const issued=existing.user_id?null:managedCredentials.generate('student');
+    const data={...b,student_code:issued?issued.username:existing.student_code,password:issued?issued.password:undefined,managed:!!issued};
+    const updated=updateStudent(Number(req.params.id),data);
+    res.set('Cache-Control','no-store, private').json({ok:true,student:publicStudent(updated),...(issued?{password:issued.password}:{})});
+  }catch(err){handleDbError(res,err,'Hisob yangilashda xatolik.');}
 });
 
-app.post('/api/admin/students/:id/password', requireRole('admin'), (req, res) => {
-  const password = (req.body || {}).password;
-  if (!validPassword(password)) {
-    return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-  }
+app.post('/api/admin/students/:id/password',requireRole('admin'),(req,res)=>{
   try {
-    const student = getStudentById(Number(req.params.id));
-    if (!student) return res.status(404).json({ error: "O'quvchi topilmadi." });
-    if (!student.user_id) return res.status(400).json({ error: "Bu o'quvchiga tizimga kirish hisobi biriktirilmagan." });
-    updateUserPassword(student.user_id, password);
-    res.json({ ok: true, password: String(password) });
-  } catch (err) {
-    handleDbError(res, err, "Parolni yangilashda xatolik.");
-  }
+    const account=getStudentById(Number(req.params.id));
+    if(!account||!account.user_id)return res.status(404).json({error:'Hisob topilmadi.'});
+    const password=managedCredentials.resetIssued(account.user_id);
+    res.set('Cache-Control','no-store, private').json({ok:true,password});
+  }catch(err){handleDbError(res,err,'Parol yangilashda xatolik.');}
 });
 
 app.delete('/api/admin/students/:id', requireRole('admin'), (req, res) => {
@@ -594,6 +562,7 @@ app.get('/api/student/me', requireRole('student'), (req, res) => {
 });
 
 // ---------- Kengaytirilgan bo'limlar ----------
+managedCredentials.registerManagedRoutes(app, requireRole, handleDbError);
 registerExtendedRoutes(app, { requireRole, requireAnyRole, requireAuth, roleHome, handleDbError });
 registerFeatureRoutes(app, { requireRole, requireAnyRole, requireAuth, roleHome, handleDbError });
 

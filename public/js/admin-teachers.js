@@ -56,7 +56,7 @@
     formTitle.innerHTML = '<i data-lucide="plus"></i> Yangi o\'qituvchi qo\'shish';
     submitBtn.innerHTML = '<i data-lucide="plus"></i> O\'qituvchi qo\'shish';
     cancelBtn.style.display = 'none';
-    document.getElementById('tch-pass').placeholder = 'Parol kiriting';
+    document.getElementById('tch-pass').placeholder = 'Avtomatik yaratiladi';
     showError('');
     if (window.lucide) window.lucide.createIcons();
   }
@@ -75,7 +75,7 @@
     submitBtn.innerHTML = '<i data-lucide="check"></i> Saqlash';
     if (window.lucide) window.lucide.createIcons();
     cancelBtn.style.display = 'inline-block';
-    document.getElementById('tch-pass').placeholder = "Yangi parol (ixtiyoriy, faqat kerak bo'lsa)";
+    document.getElementById('tch-pass').placeholder = 'Avtomatik yaratiladi';
     form.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
@@ -110,6 +110,8 @@
         + '<td><span class="paid">' + escapeHtml(item.status || 'Faol') + '</span></td>'
         + '<td><div class="actions">'
         +   '<button type="button" class="edit-btn" data-action="edit" data-id="' + item.id + '" aria-label="Tahrirlash" title="Tahrirlash"><i data-lucide="pencil"></i></button>'
+        +   '<button type="button" class="edit-btn" data-action="show-credential" data-id="' + item.id + '" aria-label="Parolni ko‘rish" title="Parolni ko‘rish"><i data-lucide="eye"></i></button>'
+        +   '<button type="button" class="edit-btn" data-action="print-card" data-id="' + item.id + '" aria-label="Kirish kartochkasi" title="Kirish kartochkasi"><i data-lucide="printer"></i></button>'
         +   '<button type="button" class="reset-password-btn" data-action="reset-password" data-id="' + item.id + '" aria-label="Parolni yangilash" title="Parolni yangilash"><i data-lucide="key-round"></i> Parolni yangilash</button>'
         +   '<button type="button" class="delete-btn" data-action="delete" data-id="' + item.id + '" aria-label="O\'chirish" title="O\'chirish"><i data-lucide="trash-2"></i></button>'
         + '</div></td>';
@@ -149,15 +151,13 @@
       first_name: document.getElementById('tch-name').value.trim(),
       last_name: document.getElementById('tch-surname').value.trim(),
       phone: document.getElementById('tch-phone').value.trim(),
-      teacher_code: document.getElementById('tch-id').value.trim(),
-      password: document.getElementById('tch-pass').value,
       salary: document.getElementById('tch-salary').value,
       students_count: document.getElementById('tch-students').value,
       status: 'Faol'
     };
 
-    if (!payload.first_name || !payload.last_name || !payload.phone || !payload.teacher_code || payload.salary === '' || payload.students_count === '' || (!editingId && !payload.password)) {
-      showError("Iltimos, barcha maydonlarni to'ldiring. (Tahrirlashda parol ixtiyoriy)");
+    if (!payload.first_name || !payload.last_name || !payload.phone || payload.salary === '' || payload.students_count === '') {
+      showError("Iltimos, barcha maydonlarni to'ldiring.");
       return;
     }
 
@@ -169,10 +169,7 @@
       document.getElementById('tch-pass').value = '';
       await Promise.all([loadTeachers(), loadStats()]);
       resetForm();
-      if (res && res.password) {
-        window.ELITE.showOneTimePassword(res.password, 'Yangi o\'qituvchi paroli',
-          'Parol faqat bir marta ko\'rsatiladi. Yopgach, uni qayta ko\'rib bo\'lmaydi. O\'qituvchiga yetkazib qo\'ying.');
-      }
+      if (res && res.password && res.teacher) await window.ELITE.openAccessCard('teacher', res.teacher.id, false);
     } catch (err) {
       showError(err.message || 'Saqlashda xatolik.');
     } finally {
@@ -192,19 +189,11 @@
       return;
     }
 
+    if (btn.getAttribute('data-action') === 'show-credential' || btn.getAttribute('data-action') === 'print-card') {
+      await window.ELITE.openAccessCard('teacher', id, btn.getAttribute('data-action') === 'show-credential'); return;
+    }
     if (btn.getAttribute('data-action') === 'reset-password') {
-      var subject = ((item.first_name || '') + ' ' + (item.last_name || '')).trim() || item.teacher_code;
-      window.ELITE.askNewPassword(subject, async function (password) {
-        var res = await api('/api/admin/teachers/' + id + '/password', {
-          method: 'POST',
-          body: JSON.stringify({ password: password }),
-        });
-        if (res && res.password) {
-          window.ELITE.showOneTimePassword(res.password, 'Yangi parol saqlandi',
-            'Eski parol va barcha eski sessiyalar bekor qilindi. Bu parol faqat bir marta ko\'rsatiladi.');
-        }
-      });
-      return;
+      await window.ELITE.resetAccessCard('teacher', id, ((item.first_name || '') + ' ' + (item.last_name || '')).trim()); return;
     }
 
     if (btn.getAttribute('data-action') === 'delete') {

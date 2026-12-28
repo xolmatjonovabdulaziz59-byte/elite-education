@@ -143,14 +143,14 @@ async function main() {
     first_name: 'Sun\'iy', last_name: 'Oqituvchi', phone: '+998000000099',
     teacher_code: 'SYNTH-NEW-TCH', password: NEW_PASSWORD, salary: 0, students_count: 0,
   });
-  assert(r.status === 201 && r.body.password === NEW_PASSWORD, 'yangi o\'qituvchi paroli bir marta qaytariladi');
-  const newTeacherId = r.body.teacher.id;
+  assert(r.status === 201 && r.body.password.length === 12 && r.body.password !== NEW_PASSWORD, 'yangi o\'qituvchi paroli bir marta qaytariladi');
+  const newTeacherId = r.body.teacher.id, generatedPassword=r.body.password;
   noSecrets(JSON.stringify(r.body.teacher), 'yangi o\'qituvchi obyektida parol yo\'q');
   r = await get('/api/admin/teachers', admin);
-  assert(!r.text.includes(NEW_PASSWORD), 'keyingi ro\'yxatda yangi parol ko\'rinmaydi');
+  assert(!r.text.includes(generatedPassword), 'keyingi ro\'yxatda yangi parol ko\'rinmaydi');
   r = await post(`/api/admin/teachers/${newTeacherId}/password`, admin, { password: NEW_PASSWORD_2 });
-  assert(r.status === 200 && r.body.password === NEW_PASSWORD_2, 'parol tiklashda yangi parol bir marta qaytariladi');
-  assert(!r.text.includes(NEW_PASSWORD), 'parol tiklash javobida eski parol yo\'q');
+  assert(r.status === 200 && r.body.password.length === 12 && r.body.password !== generatedPassword, 'parol tiklashda yangi parol bir marta qaytariladi');
+  assert(!r.text.includes(generatedPassword), 'parol tiklash javobida eski parol yo\'q');
 
   // ---------- 4. Rol va egasi bo'yicha server tekshiruvi (403) ----------
   const forbidden = [
@@ -201,20 +201,16 @@ async function main() {
   r = await post('/api/settings/password', s1, {
     current_password: USERS.student3.password, new_password: NEW_PASSWORD_3, confirm_password: NEW_PASSWORD_3,
   });
-  assert(r.status === 200, 'o\'quvchi o\'z parolini almashtirdi');
-  assert((await get('/api/me', s1)).status === 401, 'parol almashishdan keyin joriy sessiya bekor qilindi');
-  assert((await get('/api/me', s2)).status === 401, 'parol almashishdan keyin boshqa sessiya ham bekor qilindi');
-  assert((await post('/api/login', null, {
-    role: 'student', username: USERS.student3.username, password: USERS.student3.password,
-  })).status === 401, 'eski parol bilan login rad etiladi');
-  await login('student', USERS.student3.username, NEW_PASSWORD_3, 'yangi parol bilan login ishlaydi');
+  assert(r.status === 403, 'o‘quvchi o‘z parolini almashtira olmaydi');
+  assert((await get('/api/me',s1)).status===200 && (await get('/api/me',s2)).status===200,'rad etilgan o‘zgarish sessiyalarni saqlaydi');
+  await login('student',USERS.student3.username,USERS.student3.password,'joriy parol ishlaydi');
 
   // Admin parol tiklaganda ham barcha sessiyalar tugaydi
   const tSession = await login(USERS.teacher5.role, USERS.teacher5.username, USERS.teacher5.password);
   r = await post('/api/admin/teachers/5/password', admin, { password: NEW_PASSWORD_2 });
   assert(r.status === 200, 'admin o\'qituvchi parolini tikladi');
   assert((await get('/api/me', tSession)).status === 401, 'admin tiklagan paroldan keyin eski sessiya bekor');
-  const tNew = await login('teacher', USERS.teacher5.username, NEW_PASSWORD_2, 'yangi o\'qituvchi paroli bilan login');
+  const tNew = await login('teacher', USERS.teacher5.username, r.body.password, 'yangi o\'qituvchi paroli bilan login');
 
   // SSE oqimi ham parol tiklanganda yopiladi
   const controller = new AbortController();

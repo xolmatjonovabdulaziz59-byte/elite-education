@@ -2933,3 +2933,28 @@ textarea:focus {
 
 /* Profil rasmini boshqarish tugmalari */
 #avatarRemove[hidden], #avatarMigrate[hidden] { display: none !important; }
+
+/* ELITE access card: private preview and single-card print */
+.credential-modal{max-width:420px;width:min(94vw,420px);max-height:95vh;overflow:auto;}
+.credential-card{background:#fff;color:#152044;border:2px solid #8b5cf6;border-radius:16px;padding:18px;text-align:center;box-shadow:0 4px 16px #0003;max-width:330px;margin:12px auto;}
+.credential-logo{font-weight:900;font-size:30px;letter-spacing:5px;color:#6125cc;}
+.credential-logo span{display:block;font-size:11px;letter-spacing:4px;}
+.credential-role{font-size:12px;text-transform:uppercase;letter-spacing:2px;margin:12px 0 6px;}
+.credential-name{font-size:20px;color:#152044!important;margin:6px 0;overflow-wrap:anywhere;}
+.credential-qr{display:block;width:140px;height:140px;object-fit:contain;margin:8px auto;}
+.credential-site{font-size:11px;overflow-wrap:anywhere;margin-bottom:10px;}
+.credential-line{text-align:left;margin-top:8px;font-size:15px;display:flex;align-items:center;gap:7px;overflow-wrap:anywhere;}
+.credential-line strong{min-width:48px;}
+.credential-login,.credential-secret{font:600 14px monospace;}
+.credential-eye{background:none;border:none;color:#6125cc;cursor:pointer;display:inline-flex;align-items:center;}
+.credential-eye .lucide{width:18px;height:18px;}
+@media print{
+  @page{size:A4;margin:15mm;}
+  body.printing-credential>*:not(.credential-backdrop){display:none!important;}
+  body.printing-credential{background:#fff!important;color:#000!important;}
+  body.printing-credential .credential-backdrop{position:static!important;background:#fff!important;padding:0!important;display:block!important;}
+  body.printing-credential .credential-modal{width:auto!important;padding:0!important;background:none!important;border:0!important;box-shadow:none!important;max-height:none!important;overflow:visible!important;}
+  body.printing-credential .credential-modal>*:not(.credential-card){display:none!important;}
+  body.printing-credential .credential-card{width:85mm;max-width:85mm;margin:0;box-sizing:border-box;box-shadow:none;border:1px solid #222;break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact;}
+  body.printing-credential .credential-eye{display:none!important;}
+}

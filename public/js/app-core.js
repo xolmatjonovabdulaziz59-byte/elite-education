@@ -355,6 +355,54 @@
     return close;
   }
 
+  // Admin-only card loaded on demand, never included in list or CSV.
+  async function openAccessCard(role, id, reveal) {
+    try {
+      var card = await api('/api/admin/access-card/' + encodeURIComponent(role) + '/' + encodeURIComponent(id));
+      if(!card) return;
+      var old=document.querySelector('.credential-backdrop'); if(old) old.remove();
+      var overlay=document.createElement('div'); overlay.className='otp-backdrop credential-backdrop'; overlay.setAttribute('role','dialog'); overlay.setAttribute('aria-modal','true');
+      overlay.innerHTML='<div class="otp-modal credential-modal"><div class="otp-head"><i data-lucide="id-card"></i><h3>Kirish kartochkasi</h3></div>'+
+        '<div class="credential-card"><div class="credential-logo">ELITE <span>EDUCATION</span></div><div class="credential-role"></div><h3 class="credential-name"></h3><img class="credential-qr" alt="Saytga kirish QR-kodi"><div class="credential-site"></div><div class="credential-line"><strong>ID:</strong> <span class="credential-login"></span></div><div class="credential-line"><strong>Parol:</strong> <span class="credential-secret">••••••••••••</span> <button type="button" class="credential-eye" title="Parolni ko‘rsatish/yashirish" aria-label="Parolni ko‘rsatish/yashirish"><i data-lucide="eye"></i></button></div></div>'+
+        '<p class="otp-note credential-notice"></p><div class="otp-actions"><button type="button" class="add-student credential-print"><i data-lucide="printer"></i> Chop etish</button><button type="button" class="add-student btn-secondary credential-close">Yopish</button></div></div>';
+      document.body.appendChild(overlay);
+      var $=function(sel){return overlay.querySelector(sel)};
+      $('.credential-role').textContent=ROLE_LABELS[role]||role;
+      $('.credential-name').textContent=card.full_name;
+      $('.credential-login').textContent=card.username;
+      $('.credential-site').textContent=card.website;
+      $('.credential-qr').src=card.qr;
+      var shown=false,secret=card.password||'';
+      function setShown(v){shown=v;$('.credential-secret').textContent=v?secret:'••••••••••••';$('.credential-eye').innerHTML='<i data-lucide="'+(v?'eye-off':'eye')+'"></i>';icons();}
+      function close(){secret='';$('.credential-secret').textContent='';document.removeEventListener('keydown',onKey);overlay.remove();}
+      function onKey(e){if(e.key==='Escape')close();}
+      $('.credential-close').addEventListener('click',close);
+      overlay.addEventListener('click',function(e){if(e.target===overlay)close();});
+      document.addEventListener('keydown',onKey);
+      if(!card.available){
+        $('.credential-secret').textContent='Eski parol himoyalangan';
+        $('.credential-eye').disabled=true;$('.credential-print').disabled=true;
+        $('.credential-notice').textContent='Eski parolni ochib bo‘lmaydi. Admin “Parolni yangilash” orqali yangi parol yaratishi mumkin. Eski parol o‘zgarmaguncha ishlayveradi.';
+      }else{
+        $('.credential-notice').textContent='Kartochkani faqat hisob egasiga bering. QR-kod faqat sayt manzilini ochadi.';
+        $('.credential-eye').addEventListener('click',function(){setShown(!shown);});
+        $('.credential-print').addEventListener('click',function(){
+          var before=shown;setShown(true);document.body.classList.add('printing-credential');
+          try{window.print();}finally{document.body.classList.remove('printing-credential');setShown(before);}
+        });
+        setShown(!!reveal);
+      }
+      icons(); $('.credential-close').focus();
+    }catch(e){toast(e.message||'Kartochkani olishda xatolik.',true);}
+  }
+  async function resetAccessCard(role,id,name) {
+    if(!confirm(name+" uchun yangi avtomatik parol yaratilsinmi? Eski parol va sessiyalar bekor bo‘ladi."))return;
+    try{
+      await api('/api/admin/'+({student:'students',teacher:'teachers',parent:'parents'}[role])+'/'+id+'/password',{method:'POST',body:{}});
+      toast('Yangi parol yaratildi.');await openAccessCard(role,id,true);
+    }catch(e){toast(e.message||'Parolni yangilashda xatolik.',true);}
+  }
+
   function init() {
     try { applyTheme(localStorage.getItem('elite_theme') || 'dark'); } catch (e) { applyTheme('dark'); }
     initLogout();
@@ -388,6 +436,8 @@
     loadMe: loadMe,
     showOneTimePassword: showOneTimePassword,
     askNewPassword: askNewPassword,
+    openAccessCard: openAccessCard,
+    resetAccessCard: resetAccessCard,
     me: null,
   };
 

@@ -368,6 +368,7 @@ function createParent(data) {
       username: data.username,
       fullName,
       password: data.password,
+      managed: data.managed === true,
     });
     const info = db.prepare('INSERT INTO parents (user_id, first_name, last_name, phone) VALUES (?, ?, ?, ?)')
       .run(userId, data.first_name, data.last_name, data.phone || '');

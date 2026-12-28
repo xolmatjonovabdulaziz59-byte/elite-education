@@ -501,9 +501,8 @@
         + '<div class="field"><label for="pFirst">Ism</label><input id="pFirst" required value="' + esc(editing ? editing.first_name : '') + '"></div>'
         + '<div class="field"><label for="pLast">Familiya</label><input id="pLast" required value="' + esc(editing ? editing.last_name : '') + '"></div>'
         + '<div class="field"><label for="pPhone">Telefon</label><input id="pPhone" placeholder="+998..." value="' + esc(editing ? editing.phone || '' : '') + '"></div>'
-        + '<div class="field"><label for="pUsername">Login ID</label><input id="pUsername"' + (editingId ? ' disabled' : ' required') + ' placeholder="Masalan: PRN001" value="' + esc(editing ? editing.username || '' : '') + '"></div>'
-        + '<div class="field full"><label for="pPassword">Parol ' + (editingId ? '<span class="muted">(o\'zgartirish uchun yangi parol kiriting)</span>' : '') + '</label>'
-        + '<input id="pPassword" type="password" autocomplete="new-password"' + (editingId ? '' : ' required') + ' placeholder="Kamida 4 belgi"></div>'
+        + '<div class="field"><label>Login ID</label><input id="pUsername" disabled placeholder="Avtomatik yaratiladi" value="' + esc(editing ? editing.username || '' : '') + '"></div>'
+        + '<div class="field full"><label>Parol</label><input disabled placeholder="Avtomatik yaratiladi"></div>'
         + '<div class="field full"><label>Farzandlar</label>' + checkList('pChildren', studentItems) + '</div>'
         + '</div>' + errorBox('parentError')
         + '<div class="form-actions"><button type="submit" class="btn">' + icon(editingId ? 'save' : 'plus') + ' ' + (editingId ? 'Saqlash' : 'Hisob yaratish') + '</button>'
@@ -519,6 +518,8 @@
               + '<td class="muted">' + esc((p.children || []).map(function (c) { return c.full_name; }).join(', ') || '-') + '</td>'
               + '<td><div class="actions">'
               + '<button type="button" class="edit-btn" data-action="edit" data-id="' + p.id + '" title="Tahrirlash">' + icon('pencil') + '</button>'
+              + '<button type="button" class="edit-btn" data-action="show-credential" data-id="' + p.id + '" title="Parolni ko‘rish" aria-label="Parolni ko‘rish">' + icon('eye') + '</button>'
+              + '<button type="button" class="edit-btn" data-action="print-card" data-id="' + p.id + '" title="Chop etish" aria-label="Chop etish">' + icon('printer') + '</button>'
               + '<button type="button" class="reset-password-btn" data-action="reset-password" data-id="' + p.id + '" title="Parolni yangilash">' + icon('key-round') + ' Parolni yangilash</button>'
               + '<button type="button" class="delete-btn" data-action="delete" data-id="' + p.id + '" title="O\'chirish">' + icon('trash-2') + '</button>'
               + '</div></td></tr>';
@@ -548,12 +549,10 @@
         first_name: val('pFirst').trim(),
         last_name: val('pLast').trim(),
         phone: val('pPhone').trim(),
-        username: val('pUsername').trim(),
-        password: val('pPassword'),
         student_ids: checkedValues(e.target, 'pChildren'),
       };
-      if (!payload.first_name || !payload.last_name || (!editingId && (!payload.username || !payload.password))) {
-        return showError(box, 'Ism, familiya, ID va parolni to\'ldiring.');
+      if (!payload.first_name || !payload.last_name) {
+        return showError(box, 'Ism va familiyani to‘ldiring.');
       }
       try {
         var res = editingId
@@ -562,10 +561,7 @@
         E.toast(editingId ? 'Ota-ona yangilandi' : 'Ota-ona hisobi yaratildi');
         editingId = null;
         await reload();
-        if (res && res.password) {
-          E.showOneTimePassword(res.password, 'Yangi ota-ona paroli',
-            'Parol faqat bir marta ko\'rsatiladi. Yopgach, uni qayta ko\'rib bo\'lmaydi. Ota-onaga yetkazib qo\'ying.');
-        }
+        if (res && res.password && res.parent) await E.openAccessCard('parent',res.parent.id,false);
       } catch (err) { showError(box, errText(err)); }
     });
 
@@ -579,17 +575,10 @@
       if (btn.getAttribute('data-action') === 'edit') {
         editingId = id;
         draw();
+      } else if (btn.getAttribute('data-action') === 'show-credential' || btn.getAttribute('data-action') === 'print-card') {
+        await E.openAccessCard('parent',id,btn.getAttribute('data-action') === 'show-credential');
       } else if (btn.getAttribute('data-action') === 'reset-password') {
-        E.askNewPassword(p.full_name, async function (password) {
-          var res = await E.api('/api/admin/parents/' + id + '/password', {
-            method: 'POST',
-            body: { password: password },
-          });
-          if (res && res.password) {
-            E.showOneTimePassword(res.password, 'Yangi parol saqlandi',
-              'Eski parol va barcha eski sessiyalar bekor qilindi. Bu parol faqat bir marta ko\'rsatiladi.');
-          }
-        });
+        await E.resetAccessCard('parent',id,p.full_name);
       } else if (btn.getAttribute('data-action') === 'delete') {
         if (!confirm('"' + p.full_name + '" hisobini o\'chirishni tasdiqlaysizmi?')) return;
         try {
@@ -1254,6 +1243,7 @@
         + '<div class="setting-row"><div><h4>Bildirishnomalar</h4><div class="muted">Yangi baho, davomat, to\'lov va dars jadvali o\'zgarishlari haqida xabarlar</div></div>'
         + '<label class="toggle"><input type="checkbox" id="notifyToggle"' + (settings.notifications ? ' checked' : '') + '><span></span></label></div>'
         + '</section>'
+        + (document.body.dataset.role === 'admin' ? ''
         + '<section class="panel cyan-edge"><h3>' + icon('key-round') + ' Parolni o\'zgartirish</h3>'
         + '<p class="panel-subtitle">Joriy parolni tasdiqlab, yangi parol o\'rnating</p>'
         + '<form id="passwordForm"><div class="form-grid one-col">'
@@ -1262,7 +1252,7 @@
         + '<div class="field"><label for="confirmPass">Yangi parolni tasdiqlang</label><input id="confirmPass" type="password" required minlength="8" autocomplete="new-password"></div>'
         + '</div>' + errorBox('passwordError')
         + '<div class="form-actions"><button type="submit" class="btn">' + icon('shield-check') + ' Parolni yangilash</button></div>'
-        + '</form></section></div>';
+        + '</form></section>' : '<section class="panel cyan-edge"><h3>' + icon('lock-keyhole') + ' Kirish ma’lumotlari</h3><p class="panel-subtitle">Login va parolni faqat administrator boshqaradi. Parol kerak bo‘lsa, administratorga murojaat qiling.</p></section>') + '</div>';
       refresh();
     }
 

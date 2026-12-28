@@ -105,7 +105,7 @@ function registerExtendedRoutes(app, deps) {
     }
   });
 
-  app.post('/api/settings/password', requireAuth, (req, res) => {
+  app.post('/api/settings/password', requireRole('admin'), (req, res) => {
     const { current_password, new_password, confirm_password } = req.body || {};
     if (!current_password || !new_password) {
       return res.status(400).json({ error: 'Joriy va yangi parolni kiriting.' });
@@ -275,56 +275,31 @@ function registerExtendedRoutes(app, deps) {
     }
   });
 
-  app.post('/api/admin/parents', requireRole('admin'), (req, res) => {
-    const b = req.body || {};
-    if (!String(b.first_name || '').trim() || !String(b.last_name || '').trim() ||
-        !String(b.username || '').trim() || !String(b.password || '')) {
-      return res.status(400).json({ error: 'Ism, familiya, ID va parolni to\'ldiring.' });
-    }
-    if (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128) {
-      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-    }
-    try {
-      const parent = createParent(b);
-      res.status(201).json({ ok: true, parent, password: String(b.password) });
-    } catch (err) {
-      handleDbError(res, err, 'Ota-onani saqlashda xatolik.');
-    }
+  app.post('/api/admin/parents',requireRole('admin'),(req,res)=>{
+    const b=req.body||{};
+    if(!String(b.first_name||'').trim()||!String(b.last_name||'').trim())return res.status(400).json({error:'Ism va familiyani kiriting.'});
+    try{const issued=require('./managed-credentials').generate('parent');
+      const parent=createParent({...b,username:issued.username,password:issued.password,managed:true});
+      res.set('Cache-Control','no-store, private').status(201).json({ok:true,parent,password:issued.password});
+    }catch(err){handleDbError(res,err,'Ota-onani saqlashda xatolik.');}
   });
 
-  app.put('/api/admin/parents/:id', requireRole('admin'), (req, res) => {
-    const b = req.body || {};
-    if (!String(b.first_name || '').trim() || !String(b.last_name || '').trim()) {
-      return res.status(400).json({ error: 'Ism va familiyani kiriting.' });
-    }
-    if (b.password !== undefined && b.password !== '' && (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128)) {
-      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-    }
-    try {
-      const parent = updateParent(Number(req.params.id), b);
-      if (!parent) return res.status(404).json({ error: 'Ota-ona topilmadi.' });
-      const body = { ok: true, parent };
-      if (b.password) body.password = String(b.password);
-      res.json(body);
-    } catch (err) {
-      handleDbError(res, err, 'Ota-onani yangilashda xatolik.');
-    }
+  app.put('/api/admin/parents/:id',requireRole('admin'),(req,res)=>{
+    const b=req.body||{};
+    if(!String(b.first_name||'').trim()||!String(b.last_name||'').trim())return res.status(400).json({error:'Ism va familiyani kiriting.'});
+    try{const existing=listParents().find(p=>Number(p.id)===Number(req.params.id));
+      if(!existing)return res.status(404).json({error:'Hisob topilmadi.'});
+      const parent=updateParent(Number(req.params.id),{...b,username:existing.username,password:undefined});
+      res.json({ok:true,parent});
+    }catch(err){handleDbError(res,err,'Ota-onani yangilashda xatolik.');}
   });
 
-  app.post('/api/admin/parents/:id/password', requireRole('admin'), (req, res) => {
-    const password = (req.body || {}).password;
-    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-      return res.status(400).json({ error: "Parol kamida 8 belgidan iborat bo'lsin." });
-    }
-    try {
-      const parent = listParents().find((p) => Number(p.id) === Number(req.params.id));
-      if (!parent) return res.status(404).json({ error: 'Ota-ona topilmadi.' });
-      if (!parent.user_id) return res.status(400).json({ error: "Bu ota-onaga tizimga kirish hisobi biriktirilmagan." });
-      require('./db').updateUserPassword(parent.user_id, password);
-      res.json({ ok: true, password });
-    } catch (err) {
-      handleDbError(res, err, 'Parolni yangilashda xatolik.');
-    }
+  app.post('/api/admin/parents/:id/password',requireRole('admin'),(req,res)=>{
+    try{const account=listParents().find(p=>Number(p.id)===Number(req.params.id));
+      if(!account||!account.user_id)return res.status(404).json({error:'Hisob topilmadi.'});
+      const password=require('./managed-credentials').resetIssued(account.user_id);
+      res.set('Cache-Control','no-store, private').json({ok:true,password});
+    }catch(err){handleDbError(res,err,'Parolni yangilashda xatolik.');}
   });
 
   app.delete('/api/admin/parents/:id', requireRole('admin'), (req, res) => {
