@@ -35,7 +35,7 @@ function fingerprint(password) {
 }
 function newPassword() {
   for (let i=0;i<100;i++) {
-    const password=chars(12);
+    const password=chars(7);
     if (!/[A-Z]/.test(password)||!/[a-z]/.test(password)||!/[2-9]/.test(password)) continue;
     if (db.prepare('SELECT 1 FROM issued_password_history WHERE fingerprint=?').get(fingerprint(password))) continue;
     // Compare only legacy accounts; all previously issued passwords are in the unique history.
@@ -47,7 +47,7 @@ function newPassword() {
 function generate(role) {
   if (!Object.hasOwn(PREFIX, role)) throw new Error('Unsupported role');
   for(let i=0;i<100;i++) {
-    const username=PREFIX[role]+chars(6,'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
+    const username=PREFIX[role]+chars(4,'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
     const exists=db.prepare('SELECT 1 FROM users WHERE username=? COLLATE NOCASE UNION ALL SELECT 1 FROM issued_login_history WHERE username=? COLLATE NOCASE UNION ALL SELECT 1 FROM teachers WHERE teacher_code=? COLLATE NOCASE UNION ALL SELECT 1 FROM students WHERE student_code=? COLLATE NOCASE').get(username,username,username,username);
     if(!exists) return { username,password:newPassword() };
   }

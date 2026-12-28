@@ -2,7 +2,7 @@ const fs=require('fs'),path=require('path'),os=require('os'),{spawn}=require('ch
 const dir=path.resolve(__dirname,'..','data','backups'),id=Date.now(),file=path.join(dir,'_dot-managed-credentials-'+id+'.db');
 const {USERS,TEST_SESSION_SECRET}=require('./test-fixtures');
 require('./synthetic-db').createSyntheticDb(file);
-const env={...process.env,ELITE_CREDENTIAL_KEY:TEST_SESSION_SECRET,ELITE_DB_PATH:file,ELITE_UPLOAD_DIR:path.join(dir,'_dot-avatar-uploads-'+id),SESSION_SECRET:TEST_SESSION_SECRET,ELITE_DOTENV_FILE:path.join(dir,'__no-env-file__')};delete env.RENDER;delete env.NODE_ENV;
+const env={...process.env,ELITE_CREDENTIAL_KEY:TEST_SESSION_SECRET,ELITE_DB_PATH:file,ELITE_UPLOAD_DIR:path.join(dir,'_dot-avatar-uploads-'+id),SESSION_SECRET:TEST_SESSION_SECRET,ELITE_DOTENV_FILE:path.join(dir,'__no-env-file__')};delete env.RENDER;delete env.NODE_ENV;delete env.ELITE_DATABASE_URL;delete env.ELITE_PGLITE_PATH;delete env.ELITE_REQUIRE_POSTGRES;
 let child,base,chrome,prof,ws,seq=0,pending=new Map(),pass=0,fail=0;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function ck(v,label,detail=''){v?pass++:fail++;console.log((v?'PASS ':'FAIL ')+label+' '+detail)}
@@ -23,13 +23,13 @@ async function main(){
  ['teacher','teachers',{first_name:'Test',last_name:'Teacher',phone:'+998000000001',salary:0,students_count:0}],
  ['student','students',{first_name:'Test',last_name:'Student',group_name:'Synthetic Group',teacher_id:4}],
  ['parent','parents',{first_name:'Test',last_name:'Parent',student_ids:[3]}]]){
-   for(let i=0;i<3;i++){
+   for(let i=0;i<(role==='student'?7:3);i++){
      const r=await req('/api/admin/'+plural,A,'POST',{...fields,password:'Ignored-Password',username:'Ignored-ID',student_code:'Ignored-ID',teacher_code:'Ignored-ID'});
      ck(r.status===201,role+' generated account created');
      if(r.status!==201)continue;
      const obj=r.j[role],pass=r.j.password,username=obj.username;
-     ck(/^(ST|TC|PR)[A-Z2-9]{6}$/.test(username)&&!names.has(username),role+' unique short username');names.add(username);
-     ck(/^[A-Za-z2-9]{12}$/.test(pass)&&!passes.has(pass),role+' unique password');passes.add(pass);
+     ck(/^(ST|TC|PR)[A-Z2-9]{4}$/.test(username)&&!names.has(username),role+' unique short username');names.add(username);
+     ck(/^[A-Za-z2-9]{7}$/.test(pass)&&!passes.has(pass),role+' unique password');passes.add(pass);
      const loginR=await req('/api/login',null,'POST',{role,username,password:pass});ck(loginR.status===200,role+' generated login works');
      const u='/api/admin/access-card/'+role+'/'+obj.id,card=await req(u,A);
      ck(card.status===200&&card.j.available&&card.j.password===pass&&card.j.qr.startsWith('data:image/png;base64,')&&card.headers.get('cache-control').includes('no-store'),role+' admin can reveal/print');
@@ -51,7 +51,7 @@ async function main(){
  for(const rec of records)ck((await req(rec.url,A)).j.password===rec.pass,rec.role+' password persists after restart');
  const target=records.find(r=>r.role==='student');const logged=await req('/api/login',null,'POST',{role:target.role,username:target.username,password:target.pass});
  const reset=await req('/api/admin/students/'+target.id+'/password',A,'POST',{password:target.pass});
- ck(reset.status===200&&reset.j.password!==target.pass&&!passes.has(reset.j.password),'reset generates new unique password');
+ ck(reset.status===200&&reset.j.password.length===7&&reset.j.password!==target.pass&&!passes.has(reset.j.password),'reset generates new unique password');
  ck((await req('/api/me',logged.cookie)).status===401,'reset invalidates old session');
  ck((await req(target.url,A)).j.password===reset.j.password,'new password can be reprinted');
  await initChrome();
@@ -67,6 +67,34 @@ async function main(){
    ck(await ev(t,"document.querySelector('.credential-login').textContent === "+JSON.stringify(rec.username)),role+' card ID correct');
    ck(await ev(t,"document.querySelector('.credential-eye').click();document.querySelector('.credential-secret').textContent.includes('•')"),role+' eye hides');
    ck(await ev(t,"window.print=()=>{window.printCheck=document.body.classList.contains('printing-credential')&&document.querySelector('.credential-secret').textContent=== "+JSON.stringify(expected)+"};document.querySelector('.credential-print').click();window.printCheck===true"),role+' print uses correct unmasked card');
+
+   await ev(t,"document.querySelector('.credential-close').click()");
+   const selected=records.filter(x=>x.role===role).slice(0,2);
+   const expectedBulk=selected.map(x=>({username:x.username,password:x.id===target.id&&x.role==='student'?reset.j.password:x.pass}));
+   ck(await ev(t,"document.querySelector('.bulk-card-print').disabled"),role+' bulk button disabled without selection');
+   await ev(t,"document.querySelector('.bulk-select-all').click()");
+   ck(await ev(t,"Array.from(document.querySelectorAll('.bulk-card-check')).every(x=>x.checked)"),role+' select all visible rows');
+   await ev(t,"document.querySelector('.bulk-select-all').click()");
+   await ev(t,"("+JSON.stringify(selected.map(x=>String(x.id)))+").forEach(id=>document.querySelector('.bulk-card-check[value=\"'+id+'\"]').click())");
+   ck(await ev(t,"document.querySelector('.bulk-card-count').textContent==='2 ta tanlandi'"),role+' selected count');
+   await ev(t,"document.querySelector('.bulk-card-print').click()");
+   await until(()=>ev(t,"!!document.querySelector('.credential-bulk-print')&&!document.querySelector('.credential-bulk-print').disabled"),30000);
+   ck(await ev(t,"document.querySelectorAll('.credential-bulk-page .credential-card').length===2 && Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).every(x=>!/[A-Za-z0-9]/.test(x.textContent))"),role+' bulk preview two masked cards');
+   ck(await ev(t,"window.print=()=>{window.bulkPrintCheck=document.body.classList.contains('printing-bulk-credentials')&&JSON.stringify(Array.from(document.querySelectorAll('.credential-bulk-page .credential-card')).map(x=>({username:x.querySelector('.credential-login').textContent,password:x.querySelector('.credential-secret').textContent})).sort((a,b)=>a.username.localeCompare(b.username)))===JSON.stringify(("+JSON.stringify(expectedBulk)+").sort((a,b)=>a.username.localeCompare(b.username)))};document.querySelector('.credential-bulk-print').click();window.bulkPrintCheck===true"),role+' print selected credentials in one print call');
+   ck(await ev(t,"!document.body.classList.contains('printing-bulk-credentials')&&Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).every(x=>!/[A-Za-z0-9]/.test(x.textContent))"),role+' password masked again after printing');
+   await ev(t,"document.querySelector('.credential-close').click()");
+
+
+   if(role==='student'){
+     await ev(t,"document.querySelector('.bulk-select-all').click()");
+     await ev(t,"document.querySelector('.bulk-card-print').click()");
+     await until(()=>ev(t,"!!document.querySelector('.credential-bulk-print')&&!document.querySelector('.credential-bulk-print').disabled"),30000);
+     ck(await ev(t,"document.querySelectorAll('.credential-bulk-page').length===2&&document.querySelectorAll('.credential-bulk-page .credential-card').length===7&&document.querySelector('.credential-bulk-note').textContent.includes('olinmadi')"),'seven cards on two sheets; legacy cards skipped');
+     await ev(t,"window.print=()=>{window.printedSynthetic=Array.from(document.querySelectorAll('.credential-bulk-page .credential-secret')).map(x=>x.textContent)};document.querySelector('.credential-bulk-print').click();document.querySelectorAll('.credential-bulk-page .credential-secret').forEach((x,i)=>x.textContent=window.printedSynthetic[i]);document.body.classList.add('printing-credential','printing-bulk-credentials')");
+     const pdf=await call('Page.printToPDF',{preferCSSPageSize:true,printBackground:true},t);const pageCount=(Buffer.from(pdf.data,'base64').toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length;
+     ck(pageCount===2,'actual A4 print renders seven cards in two PDF pages',String(pageCount));
+     await ev(t,"document.body.classList.remove('printing-credential','printing-bulk-credentials');delete window.printedSynthetic;document.querySelector('.credential-close').click()");
+   }
    await call('Target.disposeBrowserContext',{browserContextId});
    const loginC=await req('/api/login',null,'POST',{role,username:rec.username,password:expected});const n=await tab(loginC.cookie,'/'+role+'/settings');
    ck(await ev(n.t,"!document.querySelector('#passwordForm') && document.body.innerText.includes('administrator')"),role+' password form hidden');

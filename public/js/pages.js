@@ -525,6 +525,7 @@
               + '</div></td></tr>';
           }), 'Ota-onalar hali yo\'q')
         + '</section></div>';
+      E.mountBulkCards(root.querySelector('tbody'), 'parent');
       if (editing) {
         var childIds = (editing.children || []).map(function (c) { return Number(c.id); });
         root.querySelectorAll('input[name="pChildren"]').forEach(function (cb) {

@@ -395,6 +395,96 @@
       icons(); $('.credential-close').focus();
     }catch(e){toast(e.message||'Kartochkani olishda xatolik.',true);}
   }
+  // Admin bulk selection; fetch passwords only for explicitly selected rows.
+  function mountBulkCards(tbody, role) {
+    if (!tbody) return;
+    var table=tbody.closest('table'), wrap=table.closest('.table-wrap')||table;
+    var old=wrap.previousElementSibling;
+    if(old&&old.classList.contains('bulk-card-toolbar')) old.remove();
+    var head=table.querySelector('thead tr');
+    head.querySelector('.bulk-select-cell')?.remove();
+    var th=document.createElement('th');th.className='bulk-select-cell';
+    th.innerHTML='<input type="checkbox" class="bulk-select-all" aria-label="Barchasini belgilash" title="Barchasini belgilash">';
+    head.prepend(th);
+    var boxes=[];
+    tbody.querySelectorAll('tr').forEach(function(row){
+      row.querySelector('.bulk-select-cell')?.remove();
+      var action=row.querySelector('button[data-action="print-card"]');
+      if(!action){var empty=row.querySelector('td[colspan]');if(empty)empty.colSpan=head.cells.length;return;}
+      var cell=document.createElement('td');cell.className='bulk-select-cell';
+      var box=document.createElement('input');box.type='checkbox';box.className='bulk-card-check';box.value=action.dataset.id;
+      box.setAttribute('aria-label','Kartochkani belgilash: '+(row.innerText||'').trim().slice(0,100));
+      cell.appendChild(box);row.prepend(cell);boxes.push(box);
+    });
+    var bar=document.createElement('div');bar.className='bulk-card-toolbar';
+    bar.innerHTML='<span class="bulk-card-count" aria-live="polite">0 ta tanlandi</span><button type="button" class="excel-btn bulk-card-print" disabled><i data-lucide="printer"></i> Tanlanganlarni chop etish</button>';
+    wrap.before(bar);
+    var all=th.firstChild, button=bar.querySelector('button'), count=bar.querySelector('span'), busy=false;
+    function update(){
+      var selected=boxes.filter(function(b){return b.checked;}).length;
+      all.checked=boxes.length>0&&selected===boxes.length;all.indeterminate=selected>0&&selected<boxes.length;
+      all.disabled=!boxes.length||busy;button.disabled=!selected||busy;
+      count.textContent=busy?'Kartochkalar yuklanmoqda...':selected+' ta tanlandi';
+    }
+    all.addEventListener('change',function(){boxes.forEach(function(b){b.checked=all.checked;});update();});
+    boxes.forEach(function(b){b.addEventListener('change',update);});
+    button.addEventListener('click',async function(){
+      var ids=boxes.filter(function(b){return b.checked;}).map(function(b){return b.value;});
+      if(!ids.length||busy)return;
+      busy=true;boxes.forEach(function(b){b.disabled=true;});update();
+      try{await openBulkAccessCards(role,ids);}finally{busy=false;boxes.forEach(function(b){b.disabled=false;});update();}
+    });
+    update();icons();
+  }
+
+  async function openBulkAccessCards(role,ids) {
+    var cards=[], unavailable=0;
+    try {
+      for(var id of ids){
+        var card;
+        try{card=await api('/api/admin/access-card/'+encodeURIComponent(role)+'/'+encodeURIComponent(id));}
+        catch(e){unavailable++;continue;}
+        if(!card)return;
+        if(!card.available||!card.password){unavailable++;continue;}
+        cards.push(card);
+      }
+      if(!cards.length){toast("Chop etish uchun ochiq kartochka topilmadi. Eski parollar o'zgartirilmadi.",true);return;}
+      document.querySelector('.credential-backdrop .credential-close')?.click();
+      var overlay=document.createElement('div');overlay.className='otp-backdrop credential-backdrop';
+      overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label','Tanlangan kartochkalar');
+      overlay.innerHTML='<div class="otp-modal credential-modal credential-bulk-modal"><div class="otp-head"><i data-lucide="id-card"></i><h3>Tanlangan kirish kartochkalari</h3></div><p class="otp-note credential-bulk-note"></p><div class="credential-bulk-pages"></div><div class="otp-actions"><button type="button" class="add-student credential-bulk-print" disabled><i data-lucide="printer"></i> Barchasini chop etish</button><button type="button" class="add-student btn-secondary credential-close">Yopish</button></div></div>';
+      document.body.appendChild(overlay);
+      var pages=overlay.querySelector('.credential-bulk-pages'), button=overlay.querySelector('.credential-bulk-print'), note=overlay.querySelector('.credential-bulk-note'), nodes=[];
+      note.textContent=cards.length+' ta kartochka. '+(unavailable?unavailable+" ta kartochka olinmadi (eski yoki mavjud bo'lmagan parol). Parollar o'zgartirilmadi. ":'')+"A4 varaqda 6 tagacha. Har bir kartochkani faqat hisob egasiga bering.";
+      cards.forEach(function(c,index){
+        if(index%6===0){var page=document.createElement('div');page.className='credential-bulk-page';pages.appendChild(page);}
+        var el=document.createElement('div');el.className='credential-card';
+        el.innerHTML='<div class="credential-logo">ELITE <span>EDUCATION</span></div><div class="credential-role"></div><h3 class="credential-name"></h3><img class="credential-qr" alt="Sayt QR-kodi"><div class="credential-site"></div><div class="credential-line"><strong>ID:</strong> <span class="credential-login"></span></div><div class="credential-line"><strong>Parol:</strong> <span class="credential-secret"></span></div>';
+        el.querySelector('.credential-role').textContent=ROLE_LABELS[role]||role;
+        el.querySelector('.credential-name').textContent=c.full_name;
+        el.querySelector('.credential-login').textContent=c.username;
+        el.querySelector('.credential-site').textContent=c.website;
+        el.querySelector('.credential-qr').src=c.qr;
+        el.querySelector('.credential-secret').textContent='•'.repeat(c.password.length);
+        pages.lastElementChild.appendChild(el);nodes.push(el);
+      });
+      function mask(){nodes.forEach(function(el,index){el.querySelector('.credential-secret').textContent='•'.repeat(cards[index].password.length);});}
+      function close(){document.removeEventListener('keydown',onKey);cards.forEach(function(c){c.password='';});cards.length=0;nodes.length=0;overlay.remove();}
+      function onKey(e){if(e.key==='Escape')close();}
+      overlay.querySelector('.credential-close').addEventListener('click',close);
+      overlay.addEventListener('click',function(e){if(e.target===overlay)close();});
+      document.addEventListener('keydown',onKey);
+      button.addEventListener('click',function(){
+        nodes.forEach(function(el,index){el.querySelector('.credential-secret').textContent=cards[index].password;});
+        document.body.classList.add('printing-credential','printing-bulk-credentials');
+        try{window.print();}finally{document.body.classList.remove('printing-credential','printing-bulk-credentials');mask();}
+      });
+      icons();overlay.querySelector('.credential-close').focus();
+      try{await Promise.all(nodes.map(function(el){return el.querySelector('img').decode();}));if(overlay.isConnected)button.disabled=false;}
+      catch(e){if(overlay.isConnected)note.textContent+=" QR-kod yuklanmadi. Yopib, qayta urinib ko'ring.";}
+    }catch(e){cards.forEach(function(c){c.password='';});toast(e.message||'Kartochkalarni olishda xatolik.',true);}
+  }
+
   async function resetAccessCard(role,id,name) {
     if(!confirm(name+" uchun yangi avtomatik parol yaratilsinmi? Eski parol va sessiyalar bekor bo‘ladi."))return;
     try{
@@ -438,6 +528,7 @@
     askNewPassword: askNewPassword,
     openAccessCard: openAccessCard,
     resetAccessCard: resetAccessCard,
+    mountBulkCards: mountBulkCards,
     me: null,
   };
 

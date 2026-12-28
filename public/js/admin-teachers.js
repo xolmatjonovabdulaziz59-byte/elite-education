@@ -95,6 +95,7 @@
       trEmpty.className = 'no-results-row';
       trEmpty.innerHTML = '<td colspan="8">Ma\'lumot topilmadi</td>';
       tbody.appendChild(trEmpty);
+      window.ELITE.mountBulkCards(tbody, 'teacher');
       return;
     }
 
@@ -117,6 +118,7 @@
         + '</div></td>';
       tbody.appendChild(tr);
     });
+    window.ELITE.mountBulkCards(tbody, 'teacher');
     if (window.lucide) window.lucide.createIcons();
   }
 

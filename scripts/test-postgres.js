@@ -44,7 +44,7 @@ async function main(){
  const created=await req('/api/admin/students',a,'POST',{first_name:'PG',last_name:'Persistence',group_name:'PG_TEST',teacher_id:4});
  ck(created.status===201||created.status===200,'automatically generated student');
  const list=await req('/api/admin/students',a);const student=list.body.students.find(x=>x.first_name==='PG');ck(student&&student.id,'generated ID');
- const card=await req('/api/admin/access-card/student/'+student.id,a);ck(card.status===200&&card.body.available&&card.body.password,'encrypted password available');
+ const card=await req('/api/admin/access-card/student/'+student.id,a);ck(card.status===200&&card.body.available&&card.body.password.length===7&&card.body.username.length===6,'encrypted 7-character password and 6-character login available');
  const creds={role:'student',username:card.body.username,password:card.body.password};
  await login(creds);
  await stop();await start();
